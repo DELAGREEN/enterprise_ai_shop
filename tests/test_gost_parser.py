@@ -1,0 +1,170 @@
+"""ГОСТ-парсер: шапка таблицы терялась целиком.
+
+Таблица сортамента ГОСТ 8239-89 в коллекции выглядела так::
+
+    Таблица 1
+
+    | 10 | 100 | 55 | 4,5 | 7,2 | 7,0 | 2,5 | 12,0 | 9,46 | ...
+
+Ни одного названия столбца. Причина — ``df.to_markdown(index=False,
+headers=[])``: пустой список в pandas означает «шапку не печатать», а
+Docling кладёт шапку именно в ``df.columns``. Вопрос «какая масса 1 м у
+двутавра 30» по такому чанку не решается: 30, 39,0 — это номер, высота,
+ширина или масса?
+
+Вторая ошибка того же места::
+
+    if not header_end:
+        header_end = 1
+
+``header_end = 0`` — законное значение («шапки внутри данных нет»), но
+ложное в булевом смысле, поэтому первая строка данных объявлялась шапкой
+и повторялась заголовком в каждом куске таблицы.
+
+pandas на хосте нет, поэтому чистые функции достаём из исходника через
+AST, а для зависящих от pandas мест держим проверку исходника.
+"""
+
+import ast
+import re
+import unittest
+from pathlib import Path
+
+PARSER = (
+    Path(__file__).resolve().parent.parent
+    / "langflow_components"
+    / "parsers"
+    / "gost"
+    / "universal_gost_parser.py"
+)
+
+
+def load_methods(*names: str) -> dict:
+    """Достаёт методы компонента, не импортируя его (нужен lfx)."""
+    source = PARSER.read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    picked = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.FunctionDef) and node.name in names:
+            # staticmethod-обёртка не нужна: методы вызываем как функции.
+            node.decorator_list = []
+            picked.append(node)
+    missing = set(names) - {node.name for node in picked}
+    if missing:
+        raise AssertionError(f"в {PARSER.name} нет методов: {sorted(missing)}")
+
+    namespace: dict = {"re": re}
+    module = ast.Module(body=picked, type_ignores=[])
+    exec(compile(module, str(PARSER), "exec"), namespace)  # noqa: S102
+    return namespace
+
+
+@unittest.skipUnless(PARSER.is_file(), "компонент недоступен")
+class ColumnNameTests(unittest.TestCase):
+    def setUp(self):
+        self.clean = load_methods("_clean_column_name")["_clean_column_name"]
+
+    def test_docling_dots_become_spaces(self):
+        # Docling заменяет перенос строки в шапке точкой.
+        self.assertEqual(self.clean("Размеры.h..мм"), "Размеры h мм")
+
+    def test_trailing_junk_is_stripped(self):
+        self.assertEqual(self.clean("Масса 1 м,."), "Масса 1 м,")
+
+    def test_plain_name_untouched(self):
+        self.assertEqual(self.clean("Номер двутавра"), "Номер двутавра")
+
+    def test_none_is_empty(self):
+        self.assertEqual(self.clean(None), "")
+
+
+@unittest.skipUnless(PARSER.is_file(), "компонент недоступен")
+class CompactColumnsTests(unittest.TestCase):
+    def setUp(self):
+        self.compact = load_methods("_compact_columns")["_compact_columns"]
+
+    def test_short_names_survive(self):
+        names = ["h", "b", "s"]
+        self.assertEqual(self.compact(names, 16), names)
+
+    def test_long_names_are_cut(self):
+        out = self.compact(["Справочные значения для осей X--X 4 см 3"], 16)
+        self.assertEqual(len(out[0]), 17)
+        self.assertTrue(out[0].endswith("…"))
+
+    def test_identical_after_cut_are_numbered(self):
+        # В шапке ГОСТа четыре столбца «Справочные значения для осей…»:
+        # без номеров модель не отличит ось X от оси Y.
+        names = [
+            "Справочные значения для осей X--X 4 см 3",
+            "Справочные значения для осей X--X W fr",
+            "Справочные значения для осей Y-Y 4 см 3",
+        ]
+        out = self.compact(names, 16)
+        self.assertEqual(len(set(out)), 3, out)
+
+
+@unittest.skipUnless(PARSER.is_file(), "компонент недоступен")
+class MarkdownHeaderRegressionTests(unittest.TestCase):
+    """Места, где нужен pandas, проверяем по исходнику."""
+
+    def setUp(self):
+        self.source = PARSER.read_text(encoding="utf-8")
+
+    def test_markdown_is_not_rendered_without_header(self):
+        # Ищем именно вызов to_markdown(headers=[]): в docstring метода
+        # прежняя ошибка описана словами, и проверка по тексту файла
+        # срабатывала бы на описание, а не на код.
+        tree = ast.parse(self.method_source("_df_to_markdown"))
+        calls = [
+            node for node in ast.walk(tree)
+            if isinstance(node, ast.Call)
+            and getattr(node.func, "attr", "") == "to_markdown"
+        ]
+        self.assertTrue(calls, "в _df_to_markdown нет вызова to_markdown")
+        for call in calls:
+            for kw in call.keywords:
+                if kw.arg != "headers":
+                    continue
+                empty = isinstance(kw.value, ast.List) and not kw.value.elts
+                self.assertFalse(empty, "headers=[] печатает таблицу без шапки")
+
+    def method_source(self, name: str) -> str:
+        source = self.source
+        tree = ast.parse(source)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.FunctionDef) and node.name == name:
+                return ast.get_source_segment(source, node) or ""
+        raise AssertionError(f"в {PARSER.name} нет метода {name}")
+
+    def test_column_names_are_passed_to_markdown(self):
+        self.assertIn("to_markdown(index=False, headers=list(columns))", self.source)
+
+    def test_zero_header_end_is_not_treated_as_missing(self):
+        self.assertIn("if header_end is None:", self.source)
+        self.assertNotIn("if not header_end:", self.source)
+
+    def test_columns_from_docling_are_used(self):
+        self.assertIn("_clean_column_name", self.source)
+        self.assertIn("columns = [self._clean_column_name(c) for c in df.columns]",
+                      self.source)
+
+
+@unittest.skipUnless(PARSER.is_file(), "компонент недоступен")
+class PageMetadataTests(unittest.TestCase):
+    def setUp(self):
+        self.source = PARSER.read_text(encoding="utf-8")
+
+    def test_text_chunks_carry_pages(self):
+        self.assertIn('"page_from": page_from, "page_to": page_to', self.source)
+
+    def test_table_chunks_carry_page(self):
+        self.assertIn('"page_from": page, "page_to": page', self.source)
+
+    def test_paragraphs_keep_page(self):
+        self.assertIn("paragraphs.append((item.text.strip(), self._page_of(item)))",
+                      self.source)
+
+
+if __name__ == "__main__":
+    unittest.main()
