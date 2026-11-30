@@ -45,7 +45,7 @@ def stage_labels(html: str) -> dict:
 def component_stages() -> set:
     """Стадии, которые компоненты отправляют в приложение."""
     stages = set()
-    for path in COMPONENTS.glob("*.py"):
+    for path in COMPONENTS.rglob("*.py"):
         source = path.read_text(encoding="utf-8")
         stages.update(
             re.findall(r"_send_progress\(\s*[\"'](\w+)[\"']", source)

@@ -1,16 +1,33 @@
 # Langflow-компоненты для структурного чанкинга НПА
 
-Три кастомных компонента: загрузка документа в Qdrant и поиск по нему. Код
-написан под тот же стек, что уже используется в проекте
+Кастомные компоненты: разбор документа, загрузка в Qdrant и поиск по нему.
+Код написан под тот же стек, что уже используется в проекте
 (`lfx.custom.custom_component`, `langflow.schema.Data`, `qdrant_client`,
 `fastembed`, Docling 2.148 из образа `langflow-custom`).
 
+Кубики разложены по подпапкам — по роли, а не «всё в кучу»:
+
+```
+langflow_components/
+├── parsers/          разбор документа в чанки
+│   ├── eosz/         ЕОСЗ, ЛНА, любой НПА с пунктами и приложениями
+│   └── gost/         ГОСТы: сортамент, таблицы значений
+├── pipeline/         общее для всех документов: ингест, поиск, админ
+└── tools/            скрипты сопровождения (не кубики Langflow)
+```
+
 | Файл | Компонент | Роль |
 |---|---|---|
-| `eosz_structure_parser.py` | `EOSZ Structure Parser (B+C)` | PDF → структурные child/parent чанки |
-| `qdrant_hybrid_ingest.py` | `Qdrant Hybrid Ingest (Dense + BM25 + progress)` | ваш ингест + отчёт о прогрессе |
-| `qdrant_doc_admin.py` | `Qdrant Doc Admin (versions)` | payload-индексы, список редакций, удаление старых версий |
-| `eosz_retriever.py` | `EOSZ Hybrid Retriever (Dense + BM25 + refs)` | поиск: точный lookup по номеру, expand-to-parent, 1-hop по ссылкам |
+| `parsers/eosz/eosz_structure_parser.py` | `EOSZ Structure Parser (B+C)` | PDF → структурные child/parent чанки |
+| `parsers/gost/universal_gost_parser.py` | `Universal GOST Parser (Docling ACCURATE)` | PDF/DOCX → плоские чанки с шапкой таблиц |
+| `pipeline/qdrant_hybrid_ingest.py` | `Qdrant Hybrid Ingest (Dense + BM25 + progress)` | ваш ингест + отчёт о прогрессе |
+| `pipeline/qdrant_doc_admin.py` | `Qdrant Doc Admin (versions)` | payload-индексы, список редакций, удаление старых версий |
+| `pipeline/eosz_retriever.py` | `EOSZ Hybrid Retriever (Dense + BM25 + refs)` | поиск: точный lookup по номеру, expand-to-parent, 1-hop по ссылкам |
+| `tools/sync_flows.py` | — | код из репозитория → кубики в Langflow |
+| `tools/fix_agent_prompt.py` | — | русский system prompt в узел Agent |
+| `tools/eval_retrieval.py` | — | бенчмарк поиска: hit@1 / hit@k / MRR |
+
+Какой парсер брать — таблица и обоснование в `parsers/README.md`.
 
 ---
 
@@ -159,12 +176,12 @@ cd /home/user/rep/enterprise_ai_shop
 # только показать расхождения: код в кубике и значения-лимиты
 LANGFLOW_URL=http://localhost:7860/api/v1 \
 LANGFLOW_API_KEY=... \
-python3 langflow_components/sync_flows.py
+python3 langflow_components/tools/sync_flows.py
 
 # записать (перед записью сохраняет копию flow в /tmp/langflow_backup)
 LANGFLOW_URL=http://localhost:7860/api/v1 \
 LANGFLOW_API_KEY=... \
-python3 langflow_components/sync_flows.py --apply --fix-values
+python3 langflow_components/tools/sync_flows.py --apply --fix-values
 ```
 
 `--fix-values` трогает только лимиты, привязанные к ёмкости моделей
@@ -249,7 +266,7 @@ user-сообщении (вывод `Prompt Template`). Видимые след�
 ```bash
 LANGFLOW_URL=http://localhost:7860/api/v1 \
 LANGFLOW_API_KEY=... \
-python3 langflow_components/fix_agent_prompt.py
+python3 langflow_components/tools/fix_agent_prompt.py
 ```
 
 Он ставит русский system prompt: название документа брать дословно из

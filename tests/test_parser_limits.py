@@ -18,8 +18,8 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-PARSER = ROOT / "langflow_components" / "eosz_structure_parser.py"
-INGEST = ROOT / "langflow_components" / "qdrant_hybrid_ingest.py"
+PARSER = ROOT / "langflow_components" / "parsers" / "eosz" / "eosz_structure_parser.py"
+INGEST = ROOT / "langflow_components" / "pipeline" / "qdrant_hybrid_ingest.py"
 
 # Замеры по коллекции ЕОСЗ (3836 child, 1421 parent):
 # медиана 2.12 символа на токен, худший случай на плотных таблицах — 1.35.

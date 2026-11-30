@@ -14,7 +14,7 @@ Prompt Template). Наблюдаемые следствия: модель под
 
 import unittest
 
-from langflow_components.fix_agent_prompt import SYSTEM_PROMPT
+from langflow_components.tools.fix_agent_prompt import SYSTEM_PROMPT
 
 
 class SystemPromptTests(unittest.TestCase):
