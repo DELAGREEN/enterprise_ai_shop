@@ -126,6 +126,60 @@ class RowFactsTests(unittest.TestCase):
 
 
 @unittest.skipUnless(PARSER.is_file(), "компонент недоступен")
+class DimensionHintTests(unittest.TestCase):
+    """«Размеры h мм = 400» модель не считала высотой.
+
+    На вопрос «какая высота у двутавра 40» она отвечала «нет данных»,
+    хотя строка с ответом стояла на первом месте поиска. После пояснения
+    в названии («Размеры h мм (высота) = 400») ответ стал верным.
+    """
+
+    def setUp(self):
+        source = PARSER.read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        hints = {}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Assign):
+                for target in node.targets:
+                    if getattr(target, "id", "") == "DIMENSION_HINTS":
+                        hints = ast.literal_eval(node.value)
+        self.assertTrue(hints, "в парсере нет DIMENSION_HINTS")
+
+        namespace: dict = {"re": re}
+        picked = [
+            node for node in ast.walk(tree)
+            if isinstance(node, ast.FunctionDef) and node.name == "_fact_name"
+        ]
+        for node in picked:
+            node.decorator_list = []
+        exec(  # noqa: S102
+            compile(ast.Module(body=picked, type_ignores=[]), str(PARSER), "exec"),
+            namespace,
+        )
+        self.fake = type("T", (), {"DIMENSION_HINTS": hints})()
+        self.name = namespace["_fact_name"]
+
+    def test_height_letter_is_explained(self):
+        self.assertEqual(self.name(self.fake, "Размеры h мм"), "Размеры h мм (высота)")
+
+    def test_cyrillic_b_from_docling_is_explained(self):
+        # Docling читает латинскую b как кириллическую Ь.
+        self.assertEqual(
+            self.name(self.fake, "Размеры Ь мм"), "Размеры Ь мм (ширина полки)"
+        )
+
+    def test_explained_name_is_not_explained_twice(self):
+        self.assertEqual(self.name(self.fake, "Высота h, мм"), "Высота h, мм")
+
+    def test_long_name_is_left_alone(self):
+        long_name = "Справочные значения для осей X--X W fr x> СМ 4"
+        self.assertEqual(self.name(self.fake, long_name), long_name)
+
+    def test_name_without_letters_is_untouched(self):
+        self.assertEqual(self.name(self.fake, "Масса 1 м,"), "Масса 1 м,")
+
+
+@unittest.skipUnless(PARSER.is_file(), "компонент недоступен")
 class CompactColumnsTests(unittest.TestCase):
     def setUp(self):
         self.compact = load_methods("_compact_columns")["_compact_columns"]

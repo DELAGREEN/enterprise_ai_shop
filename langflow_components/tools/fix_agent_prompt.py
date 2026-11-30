@@ -17,10 +17,18 @@ user-сообщении (вывод кубика Prompt Template).
 Замер до правки: 2 выдуманных ГОСТа из 18 прогонов через flow и 0 из 10
 при подаче того же промпта напрямую в модель (без Agent). То есть дело не
 в тексте промпта, а в подмене system-сообщения.
+
+Тот же дефект был во втором чат-флоу (ГОСТы) — там Agent тоже остался с
+пустым ``system_prompt``, и модель отвечала «Случай D.» на вопрос про
+двутавр. Поэтому flow задаётся аргументом, а не константой:
+
+    python langflow_components/tools/fix_agent_prompt.py
+    python langflow_components/tools/fix_agent_prompt.py --flow 9aa2b58e-...
 """
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import urllib.request
@@ -60,11 +68,22 @@ def api(method: str, path: str, payload=None):
 
 
 def main() -> None:
-    flow = api("GET", f"/flows/{CHAT_FLOW}")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--flow", action="append", default=[],
+                        help=f"flow_id (по умолчанию {CHAT_FLOW})")
+    args = parser.parse_args()
+    flows = args.flow or [CHAT_FLOW]
+
+    for flow_id in flows:
+        fix_flow(flow_id)
+
+
+def fix_flow(flow_id: str) -> None:
+    flow = api("GET", f"/flows/{flow_id}")
 
     backup = Path("/tmp/langflow_backup")
     backup.mkdir(parents=True, exist_ok=True)
-    (backup / f"{CHAT_FLOW}.json").write_text(
+    (backup / f"{flow_id}.json").write_text(
         json.dumps(flow, ensure_ascii=False, indent=1), encoding="utf-8"
     )
 
@@ -81,7 +100,7 @@ def main() -> None:
         changed.append((node["id"], len(before), len(SYSTEM_PROMPT)))
 
     if not changed:
-        print("уже установлено")
+        print(f"{flow_id}: уже установлено")
         return
 
     payload = {key: flow[key] for key in (
@@ -89,11 +108,11 @@ def main() -> None:
         "webhook", "tags", "locked", "mcp_enabled", "action_name",
         "action_description",
     ) if key in flow}
-    api("PATCH", f"/flows/{CHAT_FLOW}", payload)
+    api("PATCH", f"/flows/{flow_id}", payload)
 
     for node_id, before, after in changed:
-        print(f"{node_id}: system_prompt {before} -> {after} символов")
-    print(f"записано, копия: {backup / (CHAT_FLOW + '.json')}")
+        print(f"{flow_id} / {node_id}: system_prompt {before} -> {after} символов")
+    print(f"записано, копия: {backup / (flow_id + '.json')}")
 
 
 if __name__ == "__main__":
