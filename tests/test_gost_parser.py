@@ -267,5 +267,57 @@ class PageMetadataTests(unittest.TestCase):
                       self.source)
 
 
+@unittest.skipUnless(PARSER.is_file(), "компонент недоступен")
+class ChunkIndexTests(unittest.TestCase):
+    """Без chunk_index точки схлопывались по point id.
+
+    Ингест строит id как ``uuid5(filename::chunk_index::text[:300])``.
+    Табличные чанки и ``row_fact`` номера не получали вовсе, а текстовые
+    считали его локально — после каждой таблицы счёт начинался заново.
+    У таблиц с длинной шапкой первые 300 символов у всех частей совпадают,
+    поэтому id тоже: 161 чанк превращался в 156 точек, 5 терялись молча.
+    """
+
+    def setUp(self):
+        self.source = PARSER.read_text(encoding="utf-8")
+
+    def method_source(self, name: str) -> str:
+        tree = ast.parse(self.source)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.FunctionDef) and node.name == name:
+                return ast.get_source_segment(self.source, node) or ""
+        raise AssertionError(f"в {PARSER.name} нет метода {name}")
+
+    def test_counter_is_shared_and_reset_per_file(self):
+        self.assertIn("def _next_index", self.source)
+        body = self.method_source("_parse_single")
+        self.assertIn("self._seq = 0", body)
+
+    def test_text_chunks_use_the_shared_counter(self):
+        body = self.method_source("_make_text_chunks")
+        self.assertIn("self._next_index()", body)
+        self.assertNotIn("chunk_idx += 1", body)
+
+    def test_table_chunks_get_index(self):
+        body = self.method_source("_make_table_chunks")
+        self.assertIn('item.data["chunk_index"] = self._next_index()', body)
+
+    def test_next_index_is_unique(self):
+        namespace: dict = {}
+        picked = [
+            node for node in ast.walk(ast.parse(self.source))
+            if isinstance(node, ast.FunctionDef) and node.name == "_next_index"
+        ]
+        for node in picked:
+            node.decorator_list = []
+        exec(  # noqa: S102
+            compile(ast.Module(body=picked, type_ignores=[]), str(PARSER), "exec"),
+            namespace,
+        )
+        obj = type("T", (), {"_seq": 0})()
+        values = [namespace["_next_index"](obj) for _ in range(5)]
+        self.assertEqual(values, [0, 1, 2, 3, 4])
+
+
 if __name__ == "__main__":
     unittest.main()
