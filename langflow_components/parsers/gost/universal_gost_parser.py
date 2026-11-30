@@ -414,6 +414,36 @@ class UniversalGostParser(Component):
             out.append(short)
         return out
 
+    # Однобуквенные обозначения размеров в ГОСТах на сортамент. В шапке
+    # Docling пишет «Размеры h мм», и модель не связывает это с вопросом
+    # «какая высота у двутавра 40», хотя ответ в строке есть. Пояснение
+    # добавляется к названию, а не заменяет его: если буква в этом
+    # стандарте значит другое, исходное название остаётся на месте.
+    DIMENSION_HINTS = {
+        "h": "высота",
+        "b": "ширина полки",
+        # Docling читает латинскую «b» как кириллическую «Ь» — в шапке
+        # ГОСТ 8239-89 стоит именно «Размеры Ь мм».
+        "Ь": "ширина полки",
+        "s": "толщина стенки",
+        "t": "толщина полки",
+        "d": "диаметр",
+        "R": "радиус закругления",
+        "r": "радиус",
+    }
+
+    @classmethod
+    def _fact_name(cls, name: str) -> str:
+        """«Размеры h мм» -> «Размеры h мм (высота)»."""
+        if len(name) > 40:
+            return name
+        for letter, word in cls.DIMENSION_HINTS.items():
+            if word in name.lower():
+                return name
+            if re.search(rf"(?<![А-Яа-яA-Za-z]){letter}(?![А-Яа-яA-Za-z])", name):
+                return f"{name} ({word})"
+        return name
+
     def _row_facts(self, df, columns, caption, meta):
         """По одному чанку на строку таблицы — «значение относится к ключу».
 
@@ -453,7 +483,7 @@ class UniversalGostParser(Component):
                 continue
 
             facts = [
-                f"{name} = {value}"
+                f"{self._fact_name(name)} = {value}"
                 for name, value in zip(columns[1:], vals[1:])
                 if value and value.lower() != "nan"
             ]
