@@ -686,6 +686,24 @@ class EoszStructureParser(Component):
                     )
                     return
 
+        # Таблица, у которой остались только подпись и «Колонки:», ответа не
+        # содержит: строки данных ушли в соседний чанк. Такой чанк находится
+        # по названию столбцов, но цитировать из него нечего.
+        #
+        # Проверка стоит здесь, а не только в ветке обрезки: кусок
+        # «…ТРЕБОВАНИЯМ\nКолонки:» приходит уже нарезанным из _hard_split,
+        # который тоже считает двоеточие концом предложения. Заголовок
+        # раздела капсом занимает 200 токенов, поэтому «Колонки:» отделяется
+        # от названий столбцов. Строки таблицы при этом лежат в следующем
+        # куске (part_N_1), так что пропуск ничего не теряет.
+        if (
+            chunk_type == "child"
+            and meta.get("block_type") == "table"
+            and not self._table_has_rows(body)
+        ):
+            self.log(f"пропущен табличный чанк без строк данных: {head[:120]}")
+            return
+
         text = f"{head}\n\n{body}"
 
         data = dict(meta)
@@ -710,6 +728,20 @@ class EoszStructureParser(Component):
             if k not in ("clause_number", "part", "row_range", "row_index")
         }
         return {"texts": [], "tokens": 0, "chars": 0, "meta": cleaned, "pages": []}
+
+    @staticmethod
+    def _table_has_rows(body: str) -> bool:
+        """Есть ли в теле таблицы хоть одна строка данных.
+
+        Тело табличного чанка — подпись, строка «Колонки: …» и строки
+        данных. Если после «Колонки:» ничего нет, чанк бесполезен: он
+        находится по названиям столбцов, но ответа в нём нет.
+        """
+        lines = [line.strip() for line in body.split("\n")]
+        for index, line in enumerate(lines):
+            if line.startswith("Колонки:"):
+                return any(lines[index + 1:])
+        return True
 
     def _trim_body_to_limit(self, head: str, body: str, limit: int) -> str:
         """Укорачивает тело чанка так, чтобы ``head + body`` влезло в лимит.
@@ -1363,7 +1395,17 @@ class EoszStructureParser(Component):
         # Сноски повторяются в каждом чанке намеренно — в них условие
         # применения нормы. Поэтому в бюджет они не входят: иначе таблица
         # из 10 строк рассыпалась бы на 19 чанков по одной строке.
-        budget = max(60, self.max_child_tokens - self.count_tokens(head) - 10)
+        #
+        # Breadcrumb резервируется отдельно: его добавляет _emit, а раньше
+        # здесь он не учитывался. Собранный чанк выходил за max_child_tokens,
+        # _emit обрезал тело через _trim_body_to_limit, а тот режет по
+        # «концам предложений» и считает двоеточие концом — то есть
+        # останавливается ровно на «Колонки:». В коллекции так появились
+        # 163 чанка из одной шапки без строк данных (80 из них — дубликаты
+        # друг друга): они не отвечают ни на один вопрос, но по вектору
+        # похожи на заголовок таблицы и вытесняют полезные фрагменты.
+        reserve = self.count_tokens(self._breadcrumb(meta, page, page)) + 2
+        budget = max(60, self.max_child_tokens - self.count_tokens(head) - reserve - 10)
 
         buf: list[list[str]] = []
         cur = 0

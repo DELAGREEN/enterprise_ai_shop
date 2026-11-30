@@ -47,6 +47,25 @@ def load_functions(*names: str) -> dict:
     return namespace
 
 
+def load_methods(*names: str) -> dict:
+    """Достаёт методы класса, не импортируя компонент (нужен ``lfx``)."""
+    source = PARSER.read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    picked = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.FunctionDef) and node.name in names:
+            node.decorator_list = []          # staticmethod не нужен
+            picked.append(node)
+    missing = set(names) - {node.name for node in picked}
+    if missing:
+        raise AssertionError(f"в {PARSER.name} нет методов: {sorted(missing)}")
+
+    namespace: dict = {}
+    module = ast.Module(body=picked, type_ignores=[])
+    exec(compile(module, str(PARSER), "exec"), namespace)  # noqa: S102
+    return namespace
+
+
 @unittest.skipUnless(PARSER.is_file(), "компонент недоступен")
 class SplitWordsTests(unittest.TestCase):
     def setUp(self):
@@ -155,6 +174,57 @@ class EmptyChunkGuardTests(unittest.TestCase):
 
         self.assertIn("def _breadcrumb_limit", source)
         self.assertIn("fit_breadcrumb(bits, self._breadcrumb_limit()", source)
+
+
+@unittest.skipUnless(PARSER.is_file(), "компонент недоступен")
+class HeaderOnlyTableTests(unittest.TestCase):
+    """Чанк таблицы без строк данных: 163 штуки в коллекции, 80 — дубликаты.
+
+    Бюджет строк в ``_flush_table`` не вычитал breadcrumb, который добавляет
+    ``_emit``. Собранный чанк выходил за ``max_child_tokens``, ``_emit``
+    обрезал тело, а ``_trim_body_to_limit`` режет по концам предложений и
+    считает двоеточие концом — то есть останавливается ровно на «Колонки:».
+    В индекс уходило::
+
+        ЕОСЗ (ред. 0) › Приложение 13 … › стр. 475
+
+        Обоснование предлагаемых изменений
+        Колонки:
+
+    Ни строк, ни названий столбцов. Такой чанк находится по заголовку
+    таблицы, но ответа не содержит и вытесняет полезные фрагменты.
+    """
+
+    def setUp(self):
+        self.source = PARSER.read_text(encoding="utf-8")
+        self.has_rows = load_methods("_table_has_rows")["_table_has_rows"]
+
+    def test_detects_header_without_rows(self):
+        body = "Обоснование предлагаемых изменений\nКолонки:"
+        self.assertFalse(self.has_rows(body))
+
+    def test_detects_header_with_empty_lines_after(self):
+        body = "Таблица на стр. 475\nКолонки:\n   \n"
+        self.assertFalse(self.has_rows(body))
+
+    def test_rows_make_it_a_real_chunk(self):
+        body = "Таблица 1\nКолонки: № | Наименование\n1 | Двутавр"
+        self.assertTrue(self.has_rows(body))
+
+    def test_body_without_columns_line_is_not_a_table_header(self):
+        self.assertTrue(self.has_rows("1. Общие положения\n1.1. Настоящий документ"))
+
+    def test_emit_skips_header_only_table(self):
+        emit = self.source[self.source.index("def _emit"):]
+        emit = emit[: emit.index("def _new_parent_acc")]
+        self.assertIn("_table_has_rows", emit)
+
+    def test_row_budget_reserves_breadcrumb(self):
+        # Иначе собранный чанк выходит за лимит и обрезается по «Колонки:».
+        flush = self.source[self.source.index("def _flush_table"):]
+        flush = flush[: flush.index("def _handle_item")]
+        self.assertIn("_breadcrumb(meta, page, page)", flush)
+        self.assertIn("reserve", flush)
 
 
 if __name__ == "__main__":
