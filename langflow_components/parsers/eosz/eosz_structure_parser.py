@@ -1136,6 +1136,15 @@ class EoszStructureParser(Component):
     # в нормативных таблицах заголовки это «Вид продукции», «до 10
     # включительно», а содержимое — предложения на 60+ символов.
     HEADER_CELL_CHARS = 60
+    # Ячейка шапки длиннее этого — уже не подпись столбца, а содержимое
+    # («Электротехническое оборудование, системы и энергоустановки, а
+    # именно: …»). Порог выше HEADER_CELL_CHARS намеренно: настоящие
+    # названия столбцов бывают длинными («Плановая стоимость закупки,
+    # млн руб. с НДС / до 10 включи тельно» — 62 символа), и обрезать их
+    # нельзя.
+    HEADER_CONTENT_CHARS = 120
+    # Длина, до которой укорачивается «колонка», оказавшаяся содержимым.
+    HEADER_LABEL_CHARS = 60
 
     def _row_looks_like_data(self, grid_row: list[str]) -> bool:
         """Строка похожа на данные, а не на шапку.
@@ -1209,15 +1218,31 @@ class EoszStructureParser(Component):
         # без шапки таблица теряет названия столбцов, а это хуже.
 
         header: list[str] = []
+        # Если ячейка шапки длиннее HEADER_CELL_CHARS, это не название
+        # столбца, а содержимое: Docling иногда объявляет шапкой строку
+        # данных, и «Колонки:» получают 783 токена (стр. 466: «1.86 |
+        # Электротехническое оборудование, системы и энергоустановки, а
+        # именно: - комплектные распределительные устройства…»). Бюджет
+        # строк после этого схлопывался до 60 токенов, чанк не влезал, а
+        # _emit выбрасывал его целиком — страница исчезала из коллекции.
+        #
+        # Поэтому длинные «колонки» укорачиваются до читаемой подписи, а
+        # исходная строка возвращается в данные: содержимое не теряется,
+        # даже если шапка ужалась.
+        oversized: set[int] = set()
         for c in range(n_cols):
             parts: list[str] = []
             for r in sorted(header_rows):
                 value = grid[r][c]
                 if value and value not in parts:
                     parts.append(value)
-            header.append(" / ".join(parts))
+            cell = " / ".join(parts)
+            if len(cell) > self.HEADER_CONTENT_CHARS:
+                oversized.update(header_rows)
+                cell = cell[: self.HEADER_LABEL_CHARS].rstrip() + "…"
+            header.append(cell)
 
-        skip = set(header_rows)
+        skip = set(header_rows) - oversized
         for r in range(n_rows):
             if r not in skip and self._is_graph_numbering(grid[r]):
                 skip.add(r)
@@ -1343,6 +1368,20 @@ class EoszStructureParser(Component):
         if any(header):
             head_lines.append("Колонки: " + " | ".join(header))
         head = "\n".join(head_lines)
+
+        # Страховка: шапка не должна занимать больше половины чанка, иначе
+        # строкам остаётся 60 токенов и таблица рассыпается на обрывки.
+        if self.count_tokens(head) > self.max_child_tokens // 2:
+            short_caption = (caption or "")[: self.HEADER_CELL_CHARS]
+            short_header = [
+                cell if len(cell) <= self.HEADER_LABEL_CHARS
+                else cell[: self.HEADER_LABEL_CHARS].rstrip() + "…"
+                for cell in header
+            ]
+            head_lines = [short_caption]
+            if any(short_header):
+                head_lines.append("Колонки: " + " | ".join(short_header))
+            head = "\n".join(head_lines)
 
         note_block = ""
         if notes:
