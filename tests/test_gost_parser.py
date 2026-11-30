@@ -77,6 +77,53 @@ class ColumnNameTests(unittest.TestCase):
     def test_none_is_empty(self):
         self.assertEqual(self.clean(None), "")
 
+    def test_caption_prefix_is_stripped(self):
+        # В таблицах с многоуровневой шапкой Docling склеивает подпись с
+        # названием колонки; подпись уже стоит в начале чанка.
+        self.assertEqual(
+            self.clean("Таблица 2 мм показатель качества"), "мм показатель качества"
+        )
+
+
+@unittest.skipUnless(PARSER.is_file(), "компонент недоступен")
+class RowFactsTests(unittest.TestCase):
+    """Факты по строкам: замер без них давал hit@1 2/6 на вопросах про значения.
+
+    pandas на хосте нет, поэтому проверяем устройство: что вход объявлен,
+    что метод вызывается из _make_table_chunks и что строка-подпись не
+    становится ключом.
+    """
+
+    def setUp(self):
+        self.source = PARSER.read_text(encoding="utf-8")
+
+    def method_source(self, name: str) -> str:
+        tree = ast.parse(self.source)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.FunctionDef) and node.name == name:
+                return ast.get_source_segment(self.source, node) or ""
+        raise AssertionError(f"в {PARSER.name} нет метода {name}")
+
+    def test_input_is_declared(self):
+        self.assertIn('name="row_facts"', self.source)
+
+    def test_facts_are_appended_to_table_chunks(self):
+        body = self.method_source("_make_table_chunks")
+        self.assertIn("_table_parts", body)
+        self.assertIn("_facts_for_table", body)
+
+    def test_caption_rows_are_not_used_as_keys(self):
+        body = self.method_source("_row_facts")
+        self.assertIn('startswith(("таблица", "продолжение", "примечан"))', body)
+
+    def test_caption_is_not_repeated(self):
+        body = self.method_source("_row_facts")
+        self.assertIn("if caption and caption.lower() not in head.lower():", body)
+
+    def test_long_first_cell_is_not_a_key(self):
+        body = self.method_source("_row_facts")
+        self.assertIn("len(ident) > 30", body)
+
 
 @unittest.skipUnless(PARSER.is_file(), "компонент недоступен")
 class CompactColumnsTests(unittest.TestCase):
