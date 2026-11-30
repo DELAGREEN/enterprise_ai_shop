@@ -117,5 +117,62 @@ class HeaderFilteringTests(unittest.TestCase):
         self.assertNotIn("header_rows = set()", grid)
 
 
+@unittest.skipUnless(PARSER.is_file(), "компонент недоступен")
+class OversizedHeaderTests(unittest.TestCase):
+    """Шапка на 783 токена съедала таблицу целиком.
+
+    На стр. 466 Docling объявил шапкой строку данных «1.86 | Электротехническое
+    оборудование, системы и энергоустановки, а именно: …». «Колонки:»
+    занимали 783 токена из 350, бюджет строк схлопывался до нижней границы
+    60, чанк не влезал в лимит, и ``_emit`` выбрасывал его как «таблицу без
+    строк данных» — страница исчезала из коллекции (проверка по словам PDF:
+    на стр. 466 не находилось 54 слова, на стр. 519 — 64).
+
+    Теперь такие «колонки» укорачиваются, а исходная строка возвращается в
+    данные.
+    """
+
+    def setUp(self):
+        self.source = PARSER.read_text(encoding="utf-8")
+
+    def region(self, start: str, end: str) -> str:
+        part = self.source[self.source.index(start):]
+        return part[: part.index(end)]
+
+    def test_content_threshold_is_higher_than_label_threshold(self):
+        import ast
+
+        tree = ast.parse(self.source)
+        values = {}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ClassDef) and node.name == "EoszStructureParser":
+                for item in node.body:
+                    if isinstance(item, ast.Assign):
+                        for target in item.targets:
+                            if getattr(target, "id", "").startswith("HEADER_"):
+                                values[target.id] = ast.literal_eval(item.value)
+        self.assertIn("HEADER_CONTENT_CHARS", values)
+        self.assertIn("HEADER_LABEL_CHARS", values)
+        # Настоящие названия колонок («Плановая стоимость закупки, млн руб.
+        # с НДС / до 10 включи тельно» — 62 символа) обрезать нельзя.
+        self.assertGreater(values["HEADER_CONTENT_CHARS"], 62)
+        self.assertLess(values["HEADER_LABEL_CHARS"], values["HEADER_CONTENT_CHARS"])
+
+    def test_oversized_header_cells_are_shortened(self):
+        grid = self.region("def _table_grid", "def _handle_table")
+        self.assertIn("oversized", grid)
+        self.assertIn("HEADER_LABEL_CHARS", grid)
+
+    def test_truncated_header_row_returns_to_data(self):
+        grid = self.region("def _table_grid", "def _handle_table")
+        # skip = set(header_rows) - oversized: строка, ставшая подписью,
+        # остаётся и в данных.
+        self.assertIn("set(header_rows) - oversized", grid)
+
+    def test_flush_table_keeps_head_within_half_of_limit(self):
+        flush = self.region("def _flush_table", "def _handle_item")
+        self.assertIn("self.max_child_tokens // 2", flush)
+
+
 if __name__ == "__main__":
     unittest.main()
