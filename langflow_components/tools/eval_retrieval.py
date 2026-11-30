@@ -11,6 +11,11 @@ vllm-embedding, ``log`` заменяется на список. Так пров�
     docker cp langflow_components/tools/eval_retrieval.py langflow:/tmp/comp/
     docker exec -w /tmp/comp langflow /app/.venv/bin/python eval_retrieval.py
 
+Другую коллекцию можно проверить, не трогая рабочую:
+
+    docker exec -e EOSZ_COLLECTION=ЕОСЗ_NEW -w /tmp/comp langflow \
+        /app/.venv/bin/python eval_retrieval.py
+
 Что считаем:
 
 * **hit@1 / hit@k** — попал ли ожидаемый фрагмент в первую / первые k позиций;
@@ -25,6 +30,7 @@ vllm-embedding, ``log`` заменяется на список. Так пров�
 from __future__ import annotations
 
 import json
+import os
 import sys
 import urllib.request
 
@@ -124,11 +130,15 @@ class _Query:
 
 
 def build_retriever(query: str, top_k: int = 8) -> EoszRetriever:
-    """Собирает компонент с дефолтами flow и подменённым окружением."""
+    """Собирает компонент с дефолтами flow и подменённым окружением.
+
+    Коллекцию можно переопределить через ``EOSZ_COLLECTION``: так новый
+    парсер проверяется на отдельной коллекции, не трогая рабочую.
+    """
     obj = object.__new__(EoszRetriever)
     settings = dict(
         qdrant_url="http://qdrant:6333",
-        collection_name="ЕОСЗ",
+        collection_name=os.environ.get("EOSZ_COLLECTION", "ЕОСЗ"),
         dense_vector_name="text-dense",
         sparse_vector_name="text-sparse",
         doc_id="eosz",
