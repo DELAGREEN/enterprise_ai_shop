@@ -138,5 +138,54 @@ class ComponentPathsTests(unittest.TestCase):
         self.assertTrue(parsers["UniversalGostParser"].startswith("parsers/gost/"))
 
 
+class SetFlowInputTests(unittest.TestCase):
+    """Поиск кубика по типу — на нём держится правка collection_name.
+
+    ГОСТ-флоу был подключён к несуществующим коллекциям: ингест писал в
+    ``TESTSssss``, чат читал из ``Testtttttt``. Ошибки при этом не было
+    нигде — просто пустой ответ. Скрипт ищет кубик по типу, потому что id
+    кубика в разных flow разные.
+    """
+
+    NODE = {
+        "id": "CustomComponent-kCkDE",
+        "data": {
+            "type": "QdrantHybridIngest",
+            "node": {"display_name": "Qdrant Hybrid Ingest (Dense + BM25)"},
+        },
+    }
+
+    def test_matches_by_type(self):
+        from langflow_components.tools.set_flow_input import node_matches
+
+        self.assertTrue(node_matches(self.NODE, "QdrantHybridIngest", None))
+
+    def test_matches_by_node_id(self):
+        from langflow_components.tools.set_flow_input import node_matches
+
+        self.assertTrue(
+            node_matches(self.NODE, "SomethingElse", "CustomComponent-kCkDE")
+        )
+
+    def test_node_id_wins_over_type(self):
+        from langflow_components.tools.set_flow_input import node_matches
+
+        self.assertFalse(
+            node_matches(self.NODE, "QdrantHybridIngest", "CustomComponent-xxxx")
+        )
+
+    def test_foreign_type_does_not_match(self):
+        from langflow_components.tools.set_flow_input import node_matches
+
+        self.assertFalse(node_matches(self.NODE, "EoszRetriever", None))
+
+    def test_matches_by_display_name(self):
+        from langflow_components.tools.set_flow_input import node_matches
+
+        self.assertTrue(
+            node_matches(self.NODE, "Qdrant Hybrid Ingest (Dense + BM25)", None)
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

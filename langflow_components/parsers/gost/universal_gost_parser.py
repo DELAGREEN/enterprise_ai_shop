@@ -29,7 +29,7 @@
 """
 
 from lfx.custom.custom_component.component import Component
-from lfx.io import HandleInput, IntInput, Output
+from lfx.io import BoolInput, HandleInput, IntInput, Output
 from langflow.schema import Data
 import pandas as pd
 import os
@@ -53,7 +53,25 @@ class UniversalGostParser(Component):
         IntInput(
             name="max_tokens",
             display_name="Max Tokens per Chunk",
-            value=500,
+            value=1000,
+            info=(
+                "Размер чанка. 500 — слишком мало для таблиц сортамента: "
+                "шапка на 16 колонок занимает 280 токенов, и таблица "
+                "разваливается на куски по две строки. 1000 даёт три "
+                "куска на всю таблицу."
+            ),
+        ),
+        BoolInput(
+            name="row_facts",
+            display_name="Row facts (по строке таблицы)",
+            value=True,
+            info=(
+                "Дополнительно к markdown-таблице выдавать по одному чанку "
+                "на строку в виде «Номер двутавра 30: Размеры h мм = 300; …; "
+                "Масса 1 м = 46,5». Без этого вопрос «какая масса у двутавра "
+                "30» не находится: в таблице числа стоят рядом, но ничем не "
+                "связаны, и поиск не понимает, что 46,5 относится к 30."
+            ),
         ),
     ]
 
@@ -119,6 +137,10 @@ class UniversalGostParser(Component):
         s = "" if name is None else str(name)
         s = re.sub(r"[.\u2026]+", " ", s)
         s = re.sub(r"\s+", " ", s)
+        # В таблицах с многоуровневой шапкой Docling склеивает подпись с
+        # названием колонки: «Таблица 2 мм показатель качества». Подпись
+        # уже стоит в начале чанка, второй раз она не нужна.
+        s = re.sub(r"^\s*Таблица\s+\d+[.,:]?\s*", "", s, flags=re.IGNORECASE)
         return s.strip()
 
     @staticmethod
@@ -392,7 +414,107 @@ class UniversalGostParser(Component):
             out.append(short)
         return out
 
+    def _row_facts(self, df, columns, caption, meta):
+        """По одному чанку на строку таблицы — «значение относится к ключу».
+
+        Замер на ГОСТ 8239-89 без этого: вопрос «какая масса 1 метра у
+        двутавра 30» не попадал в таблицу вообще (hit@1 2/6 на шести
+        вопросах про значения). В markdown-таблице строка выглядит как
+        ``| 30 | 300 | 145 | 6 | 9 | 13 | 5 | 40,2 | 46,5 | …`` — числа
+        стоят рядом, но ничем не связаны: ни dense-вектор, ни BM25 не
+        понимают, что 46,5 относится к 30.
+
+        Здесь та же строка превращается в предложение, где ключ и значения
+        названы словами:
+
+            Таблица 1. Номер двутавра 30: Размеры h мм = 300;
+            Размеры b мм = 145; Масса 1 м = 46,5
+
+        Первая колонка считается ключом строки. Если она длинная (это не
+        номер, а описание), факты не строятся: ключом такую ячейку назвать
+        нельзя, и чанк вышел бы бессмысленным.
+        """
+        results = []
+        if df.empty or not columns or len(df) > 300:
+            return results
+
+        id_col = columns[0]
+        for idx, (_, row) in enumerate(df.iterrows()):
+            vals = [str(c).strip() for c in row.tolist()]
+            if not any(vals):
+                continue
+            ident = vals[0]
+            if not ident or ident.lower() == "nan" or len(ident) > 30:
+                continue
+            # В таблицах с многоуровневой шапкой Docling оставляет в теле
+            # строку-подпись («Таблица 2 …»). Ключом строки она не является,
+            # и без отсева чанк начинался бы с «Таблица 2. Таблица 2 …».
+            if ident.lower().startswith(("таблица", "продолжение", "примечан")):
+                continue
+
+            facts = [
+                f"{name} = {value}"
+                for name, value in zip(columns[1:], vals[1:])
+                if value and value.lower() != "nan"
+            ]
+            if not facts:
+                continue
+
+            head = f"{id_col} {ident}"
+            if caption and caption.lower() not in head.lower():
+                head = f"{caption}. {head}"
+            prefix = head + ": "
+
+            buf, cur = [], 0
+            budget = max(60, self.max_tokens - self.count_tokens(prefix))
+            for fact in facts:
+                ft = self.count_tokens(fact) + 2
+                if buf and cur + ft > budget:
+                    text = prefix + "; ".join(buf)
+                    results.append(self._fact_chunk(text, meta, caption, idx))
+                    buf, cur = [], 0
+                buf.append(fact)
+                cur += ft
+            if buf:
+                text = prefix + "; ".join(buf)
+                results.append(self._fact_chunk(text, meta, caption, idx))
+        return results
+
+    def _fact_chunk(self, text, meta, caption, row_index):
+        return Data(
+            text=text,
+            data={
+                **meta, "block_type": "row_fact",
+                "table_caption": caption, "row_index": row_index,
+                "token_count": self.count_tokens(text),
+            },
+        )
+
     def _make_table_chunks(self, df, caption, meta):
+        """Таблица в двух видах: markdown-куски + факты по строкам.
+
+        Markdown нужен, чтобы модель видела таблицу целиком (сравнить
+        строки, найти минимум). Факты по строкам нужны, чтобы находился
+        сам вопрос «какая масса у двутавра 30».
+        """
+        results = self._table_parts(df, caption, meta)
+        if getattr(self, "row_facts", True):
+            results.extend(self._facts_for_table(df, caption, meta))
+        return results
+
+    def _facts_for_table(self, df, caption, meta):
+        columns = None
+        if not df.empty and not all(str(c).strip().isdigit() for c in df.columns):
+            columns = [self._clean_column_name(c) for c in df.columns]
+        if not columns:
+            return []
+        try:
+            clean = df.map(self._normalize_cell)
+        except AttributeError:
+            clean = df.applymap(self._normalize_cell)
+        return self._row_facts(clean, columns, caption, meta)
+
+    def _table_parts(self, df, caption, meta):
         results = []
         if df.empty:
             return results
