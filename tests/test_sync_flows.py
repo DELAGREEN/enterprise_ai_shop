@@ -13,7 +13,7 @@ Langflow — это копия файла, и правка в репозитор
 
 import unittest
 
-from langflow_components.sync_flows import (
+from langflow_components.tools.sync_flows import (
     WATCHED_VALUES,
     declared_defaults,
     iter_component_nodes,
@@ -101,6 +101,41 @@ class IterComponentNodesTests(unittest.TestCase):
     def test_ignores_node_without_code(self):
         flow = {"data": {"nodes": [{"id": "x", "data": {"node": {"template": {}}}}]}}
         self.assertEqual(list(iter_component_nodes(flow)), [])
+
+
+class ComponentPathsTests(unittest.TestCase):
+    """Кубики разложены по подпапкам — пути в COMPONENTS должны совпадать.
+
+    Перенос файла без правки карты ломает синхронизацию молча: скрипт
+    падает на чтении файла только в момент запуска, а до тех пор правки
+    в репозитории просто не доезжают до Langflow.
+    """
+
+    def test_every_component_file_exists(self):
+        from langflow_components.tools.sync_flows import COMPONENTS, COMPONENTS_DIR
+
+        for cls, relative in COMPONENTS.items():
+            path = COMPONENTS_DIR / relative
+            self.assertTrue(path.is_file(), f"{cls}: нет файла {path}")
+
+    def test_every_component_file_declares_its_class(self):
+        from langflow_components.tools.sync_flows import COMPONENTS, COMPONENTS_DIR
+
+        for cls, relative in COMPONENTS.items():
+            source = (COMPONENTS_DIR / relative).read_text(encoding="utf-8")
+            self.assertIn(f"class {cls}", source, f"{relative} не объявляет {cls}")
+
+    def test_parsers_live_in_their_own_subfolders(self):
+        from langflow_components.tools.sync_flows import COMPONENTS
+
+        parsers = {
+            cls: path for cls, path in COMPONENTS.items()
+            if path.startswith("parsers/")
+        }
+        self.assertIn("EoszStructureParser", parsers)
+        self.assertIn("UniversalGostParser", parsers)
+        self.assertTrue(parsers["EoszStructureParser"].startswith("parsers/eosz/"))
+        self.assertTrue(parsers["UniversalGostParser"].startswith("parsers/gost/"))
 
 
 if __name__ == "__main__":

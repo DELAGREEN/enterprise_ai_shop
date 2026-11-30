@@ -15,8 +15,8 @@
 
 Запуск (нужны ``LANGFLOW_URL`` и ``LANGFLOW_API_KEY`` из ``.env``):
 
-    python langflow_components/sync_flows.py            # только показать
-    python langflow_components/sync_flows.py --apply    # записать
+    python langflow_components/tools/sync_flows.py            # только показать
+    python langflow_components/tools/sync_flows.py --apply    # записать
 
 Перед записью сохраняется резервная копия каждого flow в ``--backup-dir``.
 """
@@ -34,12 +34,17 @@ import urllib.request
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+# Кубики Langflow лежат по подпапкам: parsers/ — разбор документа,
+# pipeline/ — ингест и поиск. Пути считаются от корня langflow_components.
+COMPONENTS_DIR = HERE.parent
 
 # Класс компонента -> файл с его исходником.
 COMPONENTS = {
-    "EoszStructureParser": "eosz_structure_parser.py",
-    "QdrantHybridIngest": "qdrant_hybrid_ingest.py",
-    "EoszRetriever": "eosz_retriever.py",
+    "EoszStructureParser": "parsers/eosz/eosz_structure_parser.py",
+    "UniversalGostParser": "parsers/gost/universal_gost_parser.py",
+    "QdrantHybridIngest": "pipeline/qdrant_hybrid_ingest.py",
+    "EoszRetriever": "pipeline/eosz_retriever.py",
+    "QdrantDocAdmin": "pipeline/qdrant_doc_admin.py",
 }
 
 RE_INPUT_NAME = re.compile(r'name="([a-z_]+)"')
@@ -137,13 +142,28 @@ def main() -> int:
                         help="куда сохранить исходные flow перед записью")
     parser.add_argument("--flow", action="append", default=[],
                         help="ограничить конкретным flow_id (можно несколько)")
+    parser.add_argument("--component", action="append", default=[],
+                        help=(
+                            "залить только указанный класс компонента (можно "
+                            "несколько). Нужно, когда в старом flow лежит "
+                            "устаревшая копия соседнего кубика: заменить код "
+                            "парсера можно, а ингест — только вместе с его "
+                            "входами, иначе узел сломается."
+                        ))
     args = parser.parse_args()
 
     flows = api("GET", "/flows/")
     if isinstance(flows, dict):
         flows = flows.get("items") or []
 
-    sources = {cls: (HERE / name).read_text(encoding="utf-8")
+    wanted = set(args.component)
+    if wanted - set(COMPONENTS):
+        raise SystemExit(
+            f"неизвестный компонент: {sorted(wanted - set(COMPONENTS))}; "
+            f"есть: {sorted(COMPONENTS)}"
+        )
+
+    sources = {cls: (COMPONENTS_DIR / name).read_text(encoding="utf-8")
                for cls, name in COMPONENTS.items()}
 
     total = 0
@@ -153,6 +173,8 @@ def main() -> int:
             continue
 
         nodes = list(iter_component_nodes(flow))
+        if wanted:
+            nodes = [node for node in nodes if node[2] in wanted]
         if not nodes:
             continue
 

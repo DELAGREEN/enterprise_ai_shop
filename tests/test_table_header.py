@@ -30,6 +30,8 @@ from pathlib import Path
 PARSER = (
     Path(__file__).resolve().parent.parent
     / "langflow_components"
+    / "parsers"
+    / "eosz"
     / "eosz_structure_parser.py"
 )
 

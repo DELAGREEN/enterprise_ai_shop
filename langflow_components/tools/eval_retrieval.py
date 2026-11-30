@@ -7,8 +7,8 @@ vllm-embedding, ``log`` заменяется на список. Так пров�
 
 Запуск — **внутри контейнера langflow** (компоненту нужен пакет ``lfx``):
 
-    docker cp langflow_components/eosz_retriever.py  langflow:/tmp/comp/
-    docker cp langflow_components/eval_retrieval.py  langflow:/tmp/comp/
+    docker cp langflow_components/pipeline/eosz_retriever.py langflow:/tmp/comp/
+    docker cp langflow_components/tools/eval_retrieval.py langflow:/tmp/comp/
     docker exec -w /tmp/comp langflow /app/.venv/bin/python eval_retrieval.py
 
 Что считаем:

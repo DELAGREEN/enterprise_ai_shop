@@ -14,7 +14,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-COMPONENT = ROOT / "langflow_components" / "qdrant_hybrid_ingest.py"
+COMPONENT = ROOT / "langflow_components" / "pipeline" / "qdrant_hybrid_ingest.py"
 
 
 @unittest.skipUnless(COMPONENT.is_file(), "компонент ингеста недоступен")
