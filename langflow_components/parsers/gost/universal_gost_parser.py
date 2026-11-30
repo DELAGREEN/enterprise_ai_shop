@@ -242,7 +242,6 @@ class UniversalGostParser(Component):
         results = []
         buf, buf_tokens = [], 0
         buf_pages: list[int] = []
-        chunk_idx = 0
         last_seen_section = ""
         chunk_section = ""
 
@@ -251,19 +250,17 @@ class UniversalGostParser(Component):
             return (min(pages), max(pages)) if pages else (None, None)
 
         def emit(sub, section, pages):
-            nonlocal chunk_idx
             page_from, page_to = span(pages)
             results.append(Data(
                 text=sub,
                 data={
                     "file_path": path, "filename": filename,
-                    "chunk_index": chunk_idx, "block_type": "text",
+                    "chunk_index": self._next_index(), "block_type": "text",
                     "section": section,
                     "page_from": page_from, "page_to": page_to,
                     "token_count": self.count_tokens(sub),
                 },
             ))
-            chunk_idx += 1
 
         def flush():
             nonlocal buf, buf_tokens, chunk_section, buf_pages
@@ -520,6 +517,20 @@ class UniversalGostParser(Component):
             },
         )
 
+    def _next_index(self) -> int:
+        """Сквозной номер чанка внутри файла.
+
+        Раньше номер был локальным счётчиком `_make_text_chunks`, поэтому
+        после каждой таблицы он начинался заново, а табличные чанки и
+        `row_fact` не получали номера вовсе. Ингест строит point id как
+        ``uuid5(filename::chunk_index::text[:300])`` — при ``chunk_index=None``
+        id зависит только от начала текста, и у таблиц с длинной шапкой
+        все части совпадали: 161 чанк превращался в 156 точек, 5 терялись
+        молча.
+        """
+        self._seq = getattr(self, "_seq", 0) + 1
+        return self._seq - 1
+
     def _make_table_chunks(self, df, caption, meta):
         """Таблица в двух видах: markdown-куски + факты по строкам.
 
@@ -530,6 +541,10 @@ class UniversalGostParser(Component):
         results = self._table_parts(df, caption, meta)
         if getattr(self, "row_facts", True):
             results.extend(self._facts_for_table(df, caption, meta))
+        # Номер ставится здесь, а не в каждом месте создания: точки без
+        # chunk_index схлопываются по point id (см. _next_index).
+        for item in results:
+            item.data["chunk_index"] = self._next_index()
         return results
 
     def _facts_for_table(self, df, caption, meta):
@@ -696,6 +711,10 @@ class UniversalGostParser(Component):
     def _parse_single(self, path: str):
         filename = os.path.basename(path)
         converter = self._get_converter()
+
+        # Номера чанков сквозные по файлу: локальные счётчики в разных
+        # методах давали совпадающие chunk_index, а от него зависит point id.
+        self._seq = 0
 
         try:
             result = converter.convert(path)
