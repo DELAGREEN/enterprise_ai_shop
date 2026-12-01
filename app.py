@@ -114,6 +114,14 @@ MIGRATIONS = [
     "ALTER TABLE flow_publications ADD COLUMN IF NOT EXISTS icon_id VARCHAR",
     "CREATE INDEX IF NOT EXISTS ix_flow_publications_icon_id"
     " ON flow_publications (icon_id)",
+    # Аудит попыток генерации: обычная отправка, правка вопроса и повтор.
+    # Журнал append-only, поэтому старые строки не переписываются.
+    "ALTER TABLE llm_request_log ADD COLUMN IF NOT EXISTS action VARCHAR(16)"
+    " NOT NULL DEFAULT 'send'",
+    "ALTER TABLE llm_request_log ADD COLUMN IF NOT EXISTS original_question TEXT",
+    "ALTER TABLE llm_request_log ADD COLUMN IF NOT EXISTS replaced_answer TEXT",
+    "CREATE INDEX IF NOT EXISTS ix_llm_request_log_action"
+    " ON llm_request_log (action)",
 ]
 
 DEFAULT_GROUPS = [

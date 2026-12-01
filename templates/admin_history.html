@@ -21,6 +21,19 @@
     /* По умолчанию мышление скрыто */
     .log-think { display: none; }
     .log-think.visible { display: block; }
+
+    /* Метка «перегенерация»: видно, что запись — повторная попытка, а не
+       обычная отправка. Такие строки появляются после правки вопроса. */
+    .log-badge {
+        background: var(--warning-soft, #fef3c7);
+        color: var(--warning-border, #b45309);
+        border: 1px solid currentColor;
+        border-radius: 999px;
+        padding: 1px 8px;
+        font-size: .7rem;
+        font-weight: 600;
+        text-transform: lowercase;
+    }
 </style>
 {# ---------- Статистика ---------- #}
 <div class="stats-grid">
@@ -139,15 +152,26 @@
                     {% if r.chat_title %}
                         <span><b>{{ r.chat_title }}</b></span>
                     {% endif %}
+                    {% if r.action and r.action != 'send' %}
+                        <span class="log-badge" title="Попытка генерации, отличная от обычной отправки">
+                            {% if r.action == 'regenerate' %}перегенерация{% else %}{{ r.action }}{% endif %}
+                        </span>
+                    {% endif %}
                     <span><span class="ico ico-clock"></span> {{ r.created_at | localtime }}</span>
                     <span class="muted">#{{ r.id }}</span>
                 </div>
                 <div class="log-pair">
+                    {% if r.original_question %}
+                        <div class="log-q muted"><b>Было (до правки):</b><br>{{ r.original_question }}</div>
+                    {% endif %}
                     <div class="log-q"><b>Вопрос:</b><br>{{ r.question }}</div>
                     {% if r.thinking %}
                         <div class="log-think"><b>Мышление:</b><br>{{ r.thinking }}</div>
                     {% endif %}
                     <div class="log-a"><b>Ответ:</b><br>{{ r.answer or '—' }}</div>
+                    {% if r.replaced_answer %}
+                        <div class="log-a muted"><b>Заменённый ответ:</b><br>{{ r.replaced_answer }}</div>
+                    {% endif %}
                 </div>
             </div>
         {% endfor %}

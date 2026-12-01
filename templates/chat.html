@@ -96,6 +96,23 @@
         gap: 12px;
     }
     .chat-header h2 { margin: 0; font-size: 1.1rem; }
+    .chat-header .header-left {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        min-width: 0;
+    }
+    .chat-header .header-left h2 {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+    .icon-btn {
+        padding: 6px 8px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+    }
     .toolbar { display: flex; gap: 8px; }
     .messages { flex: 1; overflow-y: auto; padding: 16px; }
     .msg {
@@ -123,6 +140,110 @@
         font-size: .9em;
     }
     .msg pre code { background: transparent; padding: 0; }
+
+    /* ---------- Кнопки у сообщений: копировать / править ----------
+       Сделаны по образцу DeepSeek: сами кнопки не видны, пока курсор не
+       наведён на сообщение, поэтому переписка остаётся чистой. На тач-устройствах
+       (hover нет) они показываются всегда — иначе до них не добраться. */
+    .msg { position: relative; }
+    .msg-actions {
+        display: flex;
+        gap: 4px;
+        margin-top: 6px;
+        opacity: 0;
+        transition: opacity .15s;
+    }
+    .msg:hover .msg-actions,
+    .msg:focus-within .msg-actions { opacity: 1; }
+    @media (hover: none) {
+        .msg-actions { opacity: 1; }
+    }
+    .msg-actions button {
+        background: transparent;
+        border: 1px solid var(--border);
+        color: var(--text-muted);
+        border-radius: 6px;
+        padding: 3px 8px;
+        font-size: .74rem;
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        line-height: 1.2;
+    }
+    .msg-actions button:hover {
+        color: var(--text-strong);
+        border-color: var(--primary);
+        background: var(--surface);
+    }
+    .msg-actions button.copied {
+        color: var(--success, #16a34a);
+        border-color: var(--success, #16a34a);
+    }
+
+    /* Правка вопроса: textarea вместо пузыря */
+    .msg-editor { display: flex; flex-direction: column; gap: 8px; }
+    .msg-editor textarea {
+        width: 100%;
+        min-height: 72px;
+        resize: vertical;
+        padding: 10px 12px;
+        border: 1px solid var(--primary);
+        border-radius: 8px;
+        background: var(--surface);
+        color: var(--text-strong);
+        font: inherit;
+        line-height: 1.45;
+    }
+    .msg-editor .row { display: flex; gap: 8px; flex-wrap: wrap; }
+    .msg-editor .hint { font-size: .72rem; color: var(--text-muted); }
+
+    /* ---------- Картинки из документов ----------
+       Чанк приходит с markdown-картинкой (/media/...). Крупная картинка
+       разорвала бы вёрстку, поэтому по умолчанию она ограничена по высоте,
+       а кнопка «Развернуть» показывает её целиком. */
+    .msg figure.doc-image {
+        margin: 10px 0;
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        align-items: flex-start;
+    }
+    .msg figure.doc-image img {
+        max-width: 100%;
+        max-height: 260px;
+        object-fit: contain;
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        background: #fff;
+        cursor: zoom-in;
+    }
+    .msg figure.doc-image.expanded img {
+        max-height: none;
+        cursor: zoom-out;
+    }
+    .msg figure.doc-image figcaption {
+        font-size: .72rem;
+        color: var(--text-muted);
+    }
+    .msg figure.doc-image .img-toggle {
+        background: transparent;
+        border: 1px solid var(--border);
+        color: var(--text-muted);
+        border-radius: 6px;
+        padding: 3px 8px;
+        font-size: .74rem;
+        cursor: pointer;
+    }
+    .msg figure.doc-image .img-toggle:hover {
+        color: var(--text-strong);
+        border-color: var(--primary);
+    }
+
+    /* ---------- Сворачивание списка чатов ---------- */
+    .chat-layout.hide-sidebar { grid-template-columns: 0 1fr; }
+    .chat-layout.hide-sidebar .sidebar { display: none; }
+    .chat-layout.hide-sidebar { gap: 0; }
     .thinking {
         background: var(--warning-soft);
         border-left: 3px solid var(--warning-border);
@@ -335,7 +456,13 @@
 
     <section class="chat-main">
         <div class="chat-header">
-            <h2>{{ name }}</h2>
+            <div class="header-left">
+                <button class="secondary icon-btn" id="sidebarToggle"
+                        title="Скрыть/показать список чатов">
+                    <span class="ico ico-menu"></span>
+                </button>
+                <h2>{{ name }}</h2>
+            </div>
             <div class="toolbar">
                 <button class="secondary" id="deepthinkBtn" title="Показать/скрыть мышление">
                     <span class="ico ico-brain"></span> Мышление
@@ -347,7 +474,8 @@
         </div>
         <div class="messages" id="messages">
             {% for m in messages %}
-            <div class="msg {{ 'user' if m.role == 'user' else 'bot' }}">
+            <div class="msg {{ 'user' if m.role == 'user' else 'bot' }}"
+                 data-id="{{ m.id }}" data-role="{{ m.role }}">
                 {% if m.thinking %}
                 <div class="thinking{% if not show_thinking %} hidden{% endif %}">
                     <strong><span class="ico ico-brain"></span> Мышление модели:</strong><br>
@@ -417,13 +545,208 @@ input.addEventListener('keydown', (e) => {
 /* ---------- Рендер уже сохранённой истории ---------- */
 function renderMarkdownInto(el, raw) {
     el.innerHTML = raw ? marked.parse(raw) : '';
+    enhanceImages(el);
 }
+
+/* Картинки из документов приходят как markdown ![](/media/<sha>).
+   Крупная картинка разорвала бы вёрстку, поэтому оборачиваем её в figure с
+   ограничением по высоте и кнопкой «Развернуть». Подпись берём из alt. */
+function enhanceImages(container) {
+    const images = container.querySelectorAll('img');
+    if (!images.length) return;
+    images.forEach(img => {
+        if (img.closest('figure.doc-image')) return;
+        const src = img.getAttribute('src') || '';
+        if (!src.startsWith('/media/')) return;
+
+        const fig = document.createElement('figure');
+        fig.className = 'doc-image';
+        img.parentNode.insertBefore(fig, img);
+        fig.appendChild(img);
+
+        const caption = document.createElement('figcaption');
+        caption.textContent = img.getAttribute('alt') || 'Изображение из документа';
+        fig.appendChild(caption);
+
+        const toggle = document.createElement('button');
+        toggle.type = 'button';
+        toggle.className = 'img-toggle';
+        toggle.textContent = 'Развернуть';
+        const flip = () => {
+            const expanded = fig.classList.toggle('expanded');
+            toggle.textContent = expanded ? 'Свернуть' : 'Развернуть';
+        };
+        toggle.addEventListener('click', flip);
+        img.addEventListener('click', flip);
+        fig.appendChild(toggle);
+    });
+}
+
+/* ---------- Копирование ---------- */
+async function copyToClipboard(text) {
+    if (!text) return false;
+    try {
+        if (navigator.clipboard && window.isSecureContext) {
+            await navigator.clipboard.writeText(text);
+            return true;
+        }
+    } catch (e) { /* падаем в запасной путь */ }
+
+    // http:// или старый браузер: Clipboard API недоступен
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.top = '-1000px';
+    document.body.appendChild(ta);
+    ta.select();
+    let ok = false;
+    try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+    ta.remove();
+    return ok;
+}
+
+function makeActionButton(iconClass, label, onClick) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    const ico = document.createElement('span');
+    ico.className = 'ico ' + iconClass;
+    const lbl = document.createElement('span');
+    lbl.className = 'lbl';
+    lbl.textContent = label;
+    btn.appendChild(ico);
+    btn.appendChild(lbl);
+    btn.addEventListener('click', onClick);
+    return btn;
+}
+
+function attachCopyButton(bar, getText) {
+    const btn = makeActionButton('ico-copy', 'Копировать', async () => {
+        const label = btn.querySelector('.lbl');
+        const ok = await copyToClipboard(getText());
+        if (!ok) { label.textContent = 'Не удалось'; }
+        else { btn.classList.add('copied'); label.textContent = 'Скопировано'; }
+        setTimeout(() => {
+            btn.classList.remove('copied');
+            label.textContent = 'Копировать';
+        }, 1400);
+    });
+    bar.appendChild(btn);
+    return btn;
+}
+
+/* Кнопки под сообщением: «Копировать» у обоих, «Изменить» — у вопроса.
+   Копируем исходный markdown (data-raw), а не отрендеренный текст:
+   иначе из ответа пропадают таблицы и списки. */
+function attachMessageActions(msgDiv) {
+    if (!msgDiv || msgDiv.querySelector('.msg-actions')) return;
+    const content = msgDiv.querySelector('.content');
+    if (!content) return;
+
+    const bar = document.createElement('div');
+    bar.className = 'msg-actions';
+
+    attachCopyButton(bar, () => content.dataset.raw || '');
+
+    if (msgDiv.dataset.role === 'user') {
+        bar.appendChild(makeActionButton('ico-pencil', 'Изменить', () => {
+            openMessageEditor(msgDiv, content);
+        }));
+    }
+
+    msgDiv.appendChild(bar);
+}
+
+/* ---------- Правка вопроса и перегенерация ---------- */
+function openMessageEditor(msgDiv, content) {
+    const original = content.dataset.raw || '';
+    const bar = msgDiv.querySelector('.msg-actions');
+    if (bar) bar.style.display = 'none';
+
+    const form = document.createElement('form');
+    form.className = 'msg-editor';
+
+    const ta = document.createElement('textarea');
+    ta.value = original;
+
+    const row = document.createElement('div');
+    row.className = 'row';
+
+    const save = document.createElement('button');
+    save.type = 'submit';
+    save.textContent = 'Сохранить и сгенерировать заново';
+
+    const cancel = document.createElement('button');
+    cancel.type = 'button';
+    cancel.className = 'secondary';
+    cancel.textContent = 'Отмена';
+
+    const hint = document.createElement('div');
+    hint.className = 'hint';
+    hint.textContent = 'Правка попадает в журнал запросов: администратор увидит и старую, и новую формулировку.';
+
+    row.appendChild(save);
+    row.appendChild(cancel);
+    form.appendChild(ta);
+    form.appendChild(row);
+    form.appendChild(hint);
+
+    const close = () => {
+        form.remove();
+        content.style.display = '';
+        if (bar) bar.style.display = '';
+    };
+    cancel.addEventListener('click', close);
+
+    form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const text = ta.value.trim();
+        if (!text) { ta.focus(); return; }
+        if (text === original) { close(); return; }
+
+        content.dataset.raw = text;
+        content.textContent = text;
+        close();
+        await regenerateAnswer(msgDiv, text);
+    });
+
+    content.style.display = 'none';
+    msgDiv.insertBefore(form, content.nextSibling);
+    ta.focus();
+    ta.setSelectionRange(ta.value.length, ta.value.length);
+}
+
+async function regenerateAnswer(userMsgDiv, text) {
+    const messageId = parseInt(userMsgDiv.dataset.id, 10);
+    if (!messageId) return;
+
+    // Всё, что было после этого вопроса, относится к старой формулировке:
+    // убираем из чата. В журнале запросов сервер сохраняет их отдельно,
+    // поэтому история попыток не теряется.
+    let node = userMsgDiv.nextElementSibling;
+    while (node) {
+        const next = node.nextElementSibling;
+        node.remove();
+        node = next;
+    }
+
+    lastUserMessageText = text;
+    const botDiv = renderLoadingBotBubble();
+    await generateInto(
+        botDiv,
+        `/chat/${flowId}/${chatId}/regenerate-stream`,
+        {message_id: messageId, message: text},
+        text,
+    );
+}
+
 document.querySelectorAll('.msg .content').forEach(el => {
     renderMarkdownInto(el, el.getAttribute('data-raw') || '');
 });
 document.querySelectorAll('.msg .thinking-body').forEach(el => {
     renderMarkdownInto(el, el.getAttribute('data-raw') || '');
 });
+document.querySelectorAll('.msg').forEach(attachMessageActions);
 
 /* ---------- DeepThink / Search ---------- */
 function applyThinkingVisibility() {
@@ -452,6 +775,38 @@ deepthinkBtn.addEventListener('click', () => {
 applyThinkingVisibility();
 searchBtn.addEventListener('click', () => alert('Функция поиска пока не реализована'));
 
+/* ---------- Сворачивание списка чатов ----------
+   Состояние живёт в localStorage: если человек убрал панель, она не должна
+   возвращаться при каждом переходе между чатами. */
+const chatLayout = document.querySelector('.chat-layout');
+const sidebarToggle = document.getElementById('sidebarToggle');
+const SIDEBAR_KEY = 'chat.sidebar.hidden';
+
+function applySidebarState(hidden) {
+    chatLayout.classList.toggle('hide-sidebar', hidden);
+    if (sidebarToggle) {
+        sidebarToggle.title = hidden
+            ? 'Показать список чатов'
+            : 'Скрыть список чатов';
+    }
+}
+
+let sidebarHidden = false;
+try {
+    sidebarHidden = localStorage.getItem(SIDEBAR_KEY) === '1';
+} catch (e) { /* приватный режим: просто не запоминаем */ }
+applySidebarState(sidebarHidden);
+
+if (sidebarToggle) {
+    sidebarToggle.addEventListener('click', () => {
+        sidebarHidden = !sidebarHidden;
+        applySidebarState(sidebarHidden);
+        try {
+            localStorage.setItem(SIDEBAR_KEY, sidebarHidden ? '1' : '0');
+        } catch (e) { /* ignore */ }
+    });
+}
+
 /* ---------- Утилиты ---------- */
 function escapeHtml(s) {
     return s.replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -462,12 +817,16 @@ function scrollBottom() {
 function appendUserMessage(text) {
     const div = document.createElement('div');
     div.className = 'msg user';
+    div.dataset.role = 'user';
     const c = document.createElement('div');
     c.className = 'content';
+    c.dataset.raw = text;
     c.textContent = text;
     div.appendChild(c);
     messagesEl.appendChild(div);
+    attachMessageActions(div);
     scrollBottom();
+    return div;
 }
 
 /* ---------- Отправка ---------- */
@@ -476,6 +835,7 @@ let lastUserMessageText = '';
 function renderLoadingBotBubble() {
     const botDiv = document.createElement('div');
     botDiv.className = 'msg bot';
+    botDiv.dataset.role = 'assistant';
     botDiv.innerHTML = `
         <div class="loading-indicator">
             <span class="loading-dot"></span>
@@ -550,7 +910,24 @@ async function submitChatMessage(text) {
     autosize();
 
     const botDiv = renderLoadingBotBubble();
+    const ok = await generateInto(
+        botDiv,
+        `/chat/${flowId}/${chatId}/send-stream`,
+        {message: text},
+        text,
+    );
 
+    // Поток не поднялся вовсе — откатываемся на обычный запрос
+    if (ok === false) {
+        botDiv.remove();
+        await submitChatMessageFallback(text);
+    }
+}
+
+/* Один путь генерации для отправки и перегенерации: одинаковые события,
+   одинаковый рендер. Возвращает false, если поток не удалось даже начать
+   (тогда вызывающий может уйти в резервный путь). */
+async function generateInto(botDiv, url, payload, retryText) {
     // Блок мышления готовим сразу, но показываем только с первыми токенами
     const thinkingEl = document.createElement('div');
     thinkingEl.className = 'thinking' + (showThinking ? '' : ' hidden');
@@ -584,10 +961,10 @@ async function submitChatMessage(text) {
 
     let started = false;
     try {
-        const res = await fetch(`/chat/${flowId}/${chatId}/send-stream`, {
+        const res = await fetch(url, {
             method: 'POST',
             headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({message: text}),
+            body: JSON.stringify(payload),
             credentials: 'include',
         });
         if (!res.ok || !res.body) throw new Error('HTTP ' + res.status);
@@ -610,7 +987,7 @@ async function submitChatMessage(text) {
                 el.dataset.raw = d.text;
                 el.innerHTML = marked.parse(d.text);
             } else if (ev === 'error') {
-                renderBotError(botDiv, d.error || 'Ошибка flow. Попробуйте ещё раз.', text);
+                renderBotError(botDiv, d.error || 'Ошибка flow. Попробуйте ещё раз.', retryText);
             } else if (ev === 'done') {
                 const th = (d.thinking || '').trim();
                 if (th) {
@@ -624,20 +1001,18 @@ async function submitChatMessage(text) {
                 const el = ensureContent();
                 el.dataset.raw = d.text || '';
                 el.innerHTML = marked.parse(d.text || '');
+                enhanceImages(el);
                 updateActiveChatTitle(d.title);
+                attachMessageActions(botDiv);
             }
             scrollBottom();
         });
     } catch (err) {
-        // Поток не поднялся — откатываемся на обычный запрос
-        if (!started) {
-            botDiv.remove();
-            await submitChatMessageFallback(text);
-            return;
-        }
-        renderBotError(botDiv, 'Ошибка flow. Попробуйте ещё раз.', text);
+        if (!started) return false;
+        renderBotError(botDiv, 'Ошибка flow. Попробуйте ещё раз.', retryText);
     }
     scrollBottom();
+    return true;
 }
 
 /* Резервный путь: обычный запрос без стриминга */
@@ -667,8 +1042,11 @@ async function submitChatMessageFallback(text) {
         }
         const content = document.createElement('div');
         content.className = 'content';
+        content.dataset.raw = data.text || '';
         content.innerHTML = marked.parse(data.text || '');
         botDiv.appendChild(content);
+        enhanceImages(content);
+        attachMessageActions(botDiv);
 
         updateActiveChatTitle(data.title);
     } catch (err) {
