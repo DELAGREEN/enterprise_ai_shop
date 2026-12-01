@@ -431,7 +431,7 @@ class ThinkingSplitterTests(unittest.TestCase):
 class IterFlowEventsTests(unittest.TestCase):
     def _collect(self, tokens):
         class FakeClient:
-            async def stream_flow(self, flow_id, input_value, session_id):
+            async def stream_flow(self, flow_id, input_value, session_id, history_messages=None):
                 for t in tokens:
                     yield ("token", t)
 
@@ -457,7 +457,7 @@ class IterFlowEventsTests(unittest.TestCase):
 
     def test_forwards_error(self):
         class FakeClient:
-            async def stream_flow(self, flow_id, input_value, session_id):
+            async def stream_flow(self, flow_id, input_value, session_id, history_messages=None):
                 yield ("error", "Langflow недоступен")
 
         async def run():
@@ -469,7 +469,7 @@ class IterFlowEventsTests(unittest.TestCase):
 
     def test_forwards_final_event(self):
         class FakeClient:
-            async def stream_flow(self, flow_id, input_value, session_id):
+            async def stream_flow(self, flow_id, input_value, session_id, history_messages=None):
                 yield ("token", "мысль</think>от")
                 yield ("token", "вет")
                 yield ("final", "мысль</think>ответ")

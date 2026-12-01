@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from access import can_user_access_flow
 from api_auth import authenticate_api
+import config
 from database import get_db
 from langflow_client import LangflowClient, extract_output_text, parse_thinking
 from models import Chat, ChatMessage, Integration, LLMRequestLog
@@ -214,12 +215,14 @@ async def chat_send(
     db.add(user_msg)
     chat.updated_at = datetime.utcnow()
 
-    # Вызов Langflow
+    # Вызов Langflow. Переписка хранится под session_id (нужна для очистки),
+    # но в промпт не попадает: Q&A отвечает на каждый вопрос отдельно.
     client = LangflowClient()
     data = await client.run_flow(
         flow_id,
         payload.message,
         session_id=payload.session_id or chat.id,
+        history_messages=config.CHAT_HISTORY_MESSAGES,
     )
     raw = extract_output_text(data)
     answer, thinking = parse_thinking(raw)

@@ -14,6 +14,7 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 import chat_purge
+import config
 import uploads
 from database import AsyncSessionLocal, get_db
 from langflow_client import (
@@ -214,9 +215,16 @@ async def chat_send(
     db.add(ChatMessage(chat_id=chat.id, role="user", content=text_in))
     chat.updated_at = datetime.utcnow()
 
-    # Вызываем Langflow. session_id = chat.id → контекст изолирован по чату.
+    # Вызываем Langflow. session_id = chat.id → переписка хранится в Langflow
+    # под этим id (нужно для очистки и аудита), но в промпт она не попадает:
+    # history_messages=0 делает каждый вопрос независимым (Q&A без истории).
     client = LangflowClient()
-    data = await client.run_flow(flow_id, text_in, session_id=chat.id)
+    data = await client.run_flow(
+        flow_id,
+        text_in,
+        session_id=chat.id,
+        history_messages=config.CHAT_HISTORY_MESSAGES,
+    )
 
     if not data or isinstance(data, dict) and "error" in data:
         logger.warning("Langflow failed for chat %s/%s: %s", flow_id, chat_id, data)
@@ -353,7 +361,11 @@ async def chat_send_stream(
 
         try:
             async for kind, chunk in iter_flow_events(
-                client, flow_id, text_in, chat_id
+                client,
+                flow_id,
+                text_in,
+                chat_id,
+                config.CHAT_HISTORY_MESSAGES,
             ):
                 if kind == "thinking":
                     thinking_parts.append(chunk)

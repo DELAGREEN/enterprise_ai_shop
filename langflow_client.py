@@ -129,6 +129,41 @@ def build_progress_tweaks(
     return tweaks
 
 
+def build_history_tweaks(flow: dict, messages: int) -> dict:
+    """Tweaks, отключающие память разговора в узлах Agent.
+
+    Langflow-овский ``Agent`` читает историю сессии через
+    ``aget_agent_chat_history(..., n_messages=self.n_messages)`` и на нуле
+    возвращает пустой список — это штатный способ выключить память. Поле
+    ``n_messages`` есть не только у Agent, поэтому ищем по шаблону узла, а не
+    по id: id в разных flow разные.
+
+    Настройку передаём на каждый запуск, а не полагаемся на значение,
+    сохранённое во flow: во-первых, правка в интерфейсе Langflow не попадает
+    в git и теряется при пересборке кубика, во-вторых, так значение задаётся
+    одним местом — ``config.CHAT_HISTORY_MESSAGES``.
+    """
+    nodes = ((flow or {}).get("data") or {}).get("nodes") or []
+    tweaks: dict[str, dict] = {}
+
+    for node in nodes:
+        node_id = node.get("id")
+        template = ((node.get("data") or {}).get("node") or {}).get("template") or {}
+        if not node_id or not isinstance(template, dict):
+            continue
+        if "n_messages" not in template:
+            continue
+        tweaks[node_id] = {"n_messages": int(messages)}
+
+    return tweaks
+
+
+# id узлов с памятью кэшируем по flow: определение flow — это лишний запрос на
+# каждый вопрос, а меняется оно только при правке графа.
+_HISTORY_NODES_CACHE: dict[str, tuple[float, list[str]]] = {}
+_HISTORY_NODES_TTL = 300.0  # секунды
+
+
 def _response_detail(response: httpx.Response) -> Any:
     """Достаёт тело ошибки Langflow для логов и ответа API."""
     try:
@@ -212,7 +247,56 @@ class LangflowClient:
                 return stale
             return []
 
-    async def run_flow(self, flow_id: str, input_value: str, session_id: str | None = None) -> dict:
+    async def _history_tweaks(self, flow_id: str, messages: int) -> dict:
+        """Tweaks с ``n_messages`` для flow (с кэшем id узлов).
+
+        Сбой получения flow не должен ломать чат: без tweaks ответ придёт, но
+        с историей, поэтому пишем предупреждение — иначе «история почему-то
+        работает» будет выглядеть как загадка.
+        """
+        now = time.monotonic()
+        cached = _HISTORY_NODES_CACHE.get(flow_id)
+        if cached and now - cached[0] < _HISTORY_NODES_TTL:
+            node_ids = cached[1]
+        else:
+            try:
+                flow = await self.get_flow(flow_id)
+            except Exception as e:  # noqa: BLE001
+                logger.warning(
+                    "Не удалось получить flow %s для отключения истории: %s", flow_id, e
+                )
+                return {}
+            node_ids = list(build_history_tweaks(flow, messages))
+            _HISTORY_NODES_CACHE[flow_id] = (now, node_ids)
+            logger.info(
+                "История чата для flow %s: n_messages=%s (узлы: %s)",
+                flow_id,
+                messages,
+                ", ".join(node_ids) or "нет",
+            )
+
+        if not node_ids:
+            logger.warning(
+                "Во flow %s нет поля n_messages — история разговора останется "
+                "включённой",
+                flow_id,
+            )
+            return {}
+        return {node_id: {"n_messages": int(messages)} for node_id in node_ids}
+
+    async def run_flow(
+        self,
+        flow_id: str,
+        input_value: str,
+        session_id: str | None = None,
+        history_messages: int | None = None,
+    ) -> dict:
+        """Запуск flow.
+
+        ``history_messages`` — сколько прошлых сообщений сессии подмешать в
+        промпт. ``None`` — не трогать настройку flow. ``0`` — Q&A без истории
+        (см. ``config.CHAT_HISTORY_MESSAGES``).
+        """
         if config.ENABLE_DEMO_MODE:
             return _demo_flow_response(input_value)
 
@@ -223,6 +307,10 @@ class LangflowClient:
         }
         if session_id:
             payload["session_id"] = session_id
+        if history_messages is not None:
+            tweaks = await self._history_tweaks(flow_id, history_messages)
+            if tweaks:
+                payload["tweaks"] = tweaks
 
         try:
             async with httpx.AsyncClient(timeout=180.0) as client:
@@ -238,7 +326,11 @@ class LangflowClient:
             return {"error": str(e)}
 
     async def stream_flow(
-        self, flow_id: str, input_value: str, session_id: str | None = None
+        self,
+        flow_id: str,
+        input_value: str,
+        session_id: str | None = None,
+        history_messages: int | None = None,
     ) -> AsyncIterator[tuple[str, str]]:
         """Потоковый запуск flow.
 
@@ -247,6 +339,9 @@ class LangflowClient:
         при сбое. Langflow стримит SSE, где тип события лежит в поле ``event``
         JSON-а: ``token`` — кусок текста, ``output`` — итог, ``end`` — конец,
         ``error`` — ошибка.
+
+        ``history_messages`` — как в :meth:`run_flow`: ``0`` отключает память
+        разговора, ``None`` оставляет настройку flow.
         """
         if config.ENABLE_DEMO_MODE:
             demo = _demo_flow_response(input_value)
@@ -261,6 +356,10 @@ class LangflowClient:
         }
         if session_id:
             payload["session_id"] = session_id
+        if history_messages is not None:
+            tweaks = await self._history_tweaks(flow_id, history_messages)
+            if tweaks:
+                payload["tweaks"] = tweaks
 
         try:
             async with httpx.AsyncClient(timeout=300.0) as client:
