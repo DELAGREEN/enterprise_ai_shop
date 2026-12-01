@@ -106,6 +106,38 @@ def join_cells(row: list[str]) -> str:
 # сам перечень.
 RE_INLINE_SUBITEM = re.compile(r"(?<=\s)(?=[а-яё]\)\s)")
 
+# Вводная фраза подпункта внутри длинной ячейки: «4.5. Обеспечение заявки на
+# участие в закупке возвращается:». В Приложении 12 такая фраза стоит не в
+# начале ячейки, а после предыдущего абзаца, поэтому просто «первые 120
+# символов» её теряют.
+RE_INLINE_INTRO = re.compile(
+    r"(?<![\d.])(\d{1,2}(?:\.\d{1,3}){1,3})\.\s+([А-ЯЁ][^.;:\n]{5,200}:)"
+)
+
+
+def inline_intro(text: str, before: int) -> str:
+    """Последняя вводная фраза подпункта в ``text[:before]``.
+
+    На стр. 369 ячейка выглядит так::
+
+        Документы, подтверждающие факт предоставления обеспечения заявки на
+        участие в закупке, предоставляются … не позднее окончания срока
+        подачи заявок. 4.5. Обеспечение заявки на участие в закупке
+        возвращается: а) в течение 5 (пяти) рабочих дней - участнику; …
+
+    Привязка к строке бралась как первые 120 символов — то есть про
+    документы, а не про возврат. Кусок с пунктом «д) … победителю закупки»
+    повисал без указания, к чему он относится, и модель отвечала «без
+    чёткого указания» (стр. 369, вопрос про срок возврата обеспечения).
+
+    Берём последнюю такую фразу: она ближе всего к перечню и потому
+    описывает именно его. Пустая строка — вводной фразы нет.
+    """
+    found = ""
+    for match in RE_INLINE_INTRO.finditer(text[:before]):
+        found = match.group(0).strip()
+    return found
+
 
 def row_identity(cells: list[str], limit: int = 120) -> str:
     """Короткая привязка к строке таблицы: номер пункта и вводная фраза.
@@ -128,7 +160,14 @@ def row_identity(cells: list[str], limit: int = 120) -> str:
             continue
         if len(text) > limit:
             cut = RE_INLINE_SUBITEM.search(text)
-            if cut and 20 <= cut.start() <= limit:
+            # Вводную фразу ищем по всей ячейке, а не до первого «х)»:
+            # в Приложении 12 ячейка начинается с «г) независимая гарантия…»,
+            # то есть с подпункта ПРЕДЫДУЩЕГО пункта, и поиск до него
+            # обрывался раньше, чем доходил до «4.5. … возвращается:».
+            intro = inline_intro(text, len(text))
+            if intro:
+                text = intro
+            elif cut and 20 <= cut.start() <= limit:
                 # До первого подпункта — вводная фраза пункта целиком,
                 # вместе с двоеточием: она и служит привязкой.
                 text = text[: cut.start()].rstrip()
@@ -194,6 +233,46 @@ def row_facts(row: list[str], header: list[str], limit: int = ROW_FACT_CHARS) ->
     if not has_description:
         return ""
     return "; ".join(facts)
+
+
+# Заголовок подраздела внутри текста таблицы: «3.3.3. Достаточное количество
+# источников информации», «4.5. Обеспечение заявки … возвращается:».
+RE_TABLE_HEADING = re.compile(
+    r"(?:^|(?<=[.;:]\s))(\d{1,2}(?:\.\d{1,3}){1,3})\.?\s+([А-ЯЁ][^.;:\n]{10,120})",
+    re.MULTILINE,
+)
+
+
+def table_heading(text: str, limit: int = 120) -> str:
+    """Заголовок подраздела, найденный внутри текста таблицы.
+
+    В Приложении 12 таблицы — это «портянки»: подраздел «3.3.3. Достаточное
+    количество источников информации - 3 (три) и более» стоит внутри
+    ячейки, а не отдельным заголовком. Docling не помечает его
+    ``section_header``, поэтому в breadcrumb он не попадал, и в тексте
+    чанка не было ни «НМЦ», ни «цены», ни «мелкой закупки». На вопрос
+    «какое достаточное количество источников ценовой информации» такой
+    чанк не находился, хотя ответ в нём (стр. 423).
+
+    Возвращает «3.3.3. Достаточное количество источников информации» или
+    пустую строку.
+
+    Коды ОКПД2 («26.40.3 Аппаратура для записи…», Приложение 9) — не
+    подразделы, поэтому первая группа номера ограничена 20: у разделов
+    ЕОСЗ она не больше 14, у кодов ОКПД начинается с 25.
+    """
+    for match in RE_TABLE_HEADING.finditer(text):
+        number, title = match.group(1), match.group(2)
+        if int(number.split(".")[0]) > 20:
+            continue
+        # «…источников информации - 3 (три) и более»: в breadcrumb нужен
+        # заголовок подраздела, а не вся норма — она остаётся в теле чанка.
+        title = re.split(r"\s[-–—]\s", title)[0]
+        title = title.strip(" ,;:-—")
+        if len(title) < 10:
+            continue
+        return f"{number}. {title}"[:limit].rstrip(" ,;:-—")
+    return ""
 
 
 def split_words(text: str, step_chars: int) -> list[str]:
@@ -1425,7 +1504,43 @@ class EoszStructureParser(Component):
 
         return header, rows
 
+    def _table_lead(self, limit: int = 160) -> str:
+        """Вводная фраза перед таблицей — её «шапка» в документе.
+
+        На стр. 369 таблица — это перечень «а) … д)», а вводная фраза
+        «4.5. Обеспечение заявки на участие в закупке возвращается:» стоит
+        отдельным абзацем выше. В нарезанных кусках таблицы её нет, поэтому
+        модель на вопрос о сроке возврата обеспечения отвечала «без чёткого
+        указания, к чему относится», хотя цитата «д) в течение 5 (пяти)
+        рабочих дней … победителю закупки» у неё была.
+
+        Возвращает только вводную часть: до первого подпункта «а) » и не
+        длиннее ``limit``. Длинный абзац в шапке съел бы бюджет строк.
+        """
+        text = ""
+        if self._clause and self._clause.get("parts"):
+            text = self._clause["parts"][0]
+        elif self._loose:
+            text = self._loose[-1]
+        text = (text or "").strip()
+        if len(text) < 20:
+            return ""
+
+        cut = RE_INLINE_SUBITEM.search(text)
+        if cut and cut.start() >= 20:
+            text = text[: cut.start()]
+        text = text.strip()
+        if len(text) < 20:
+            return ""
+        # Двоеточие не срезаем: «…возвращается:» — вводная фраза к перечню,
+        # без двоеточия она читается как обрубок.
+        return text[:limit].rstrip(" ,;-—")
+
     def _handle_table(self, table_item, page) -> None:
+        # Вводную фразу берём ДО flush: она лежит в текущем пункте или в
+        # свободном тексте, а flush их закрывает.
+        lead = self._table_lead()
+
         self._flush_table()
         self._flush_clause()
         self._flush_loose()
@@ -1485,7 +1600,23 @@ class EoszStructureParser(Component):
         meta["table_caption"] = caption
         meta["table_columns"] = header
         meta["table_row_count"] = len(rows)
-        meta["parent_key"] = f"table:{page}:{self._idx}"
+        parent_key = f"table:{page}:{self._idx}"
+        meta["parent_key"] = parent_key
+        # Без parent_id у child-чанков таблицы expand-to-parent не работал:
+        # ретривер ищет parent по значению parent_id в payload, а таблицы
+        # его не писали. В итоге у 55 % child-чанков (2953 из 5383) parent
+        # не находился — и на стр. 369 модель не видела перечень «а) … д)»
+        # целиком, хотя именно в нём стоит ответ про срок возврата.
+        meta["parent_id"] = self._parent_id(parent_key)
+
+        # Подраздел внутри «портянки»: Docling не помечает «3.3.3.
+        # Достаточное количество источников информации» заголовком, и в
+        # breadcrumb его не было. Без него в тексте чанка нет слов вопроса,
+        # и поиск уходил в соседние разделы.
+        heading = table_heading("\n".join(join_cells(row) for row in rows))
+        if heading and heading not in (meta.get("section_path") or []):
+            meta["section_path"] = list(meta.get("section_path") or []) + [heading]
+            meta["table_subsection"] = heading
 
         self._pending_table = {
             "caption": caption,
@@ -1494,6 +1625,7 @@ class EoszStructureParser(Component):
             "notes": [],
             "meta": meta,
             "page": page,
+            "lead": lead,
         }
 
     def _handle_footnote(self, text: str, page) -> None:
@@ -1523,8 +1655,22 @@ class EoszStructureParser(Component):
         caption = table["caption"]
         meta = table["meta"]
         page = table["page"]
+        lead = (table.get("lead") or "").strip()
 
-        head_lines = [caption]
+        # Вводная фраза («4.5. Обеспечение заявки на участие в закупке
+        # возвращается:») идёт первой строкой шапки: в нарезанных кусках
+        # таблицы её иначе нет, и кусок «д) … победителю закупки» повисает
+        # без указания, к чему он относится.
+        #
+        # Если Docling уже пометил эту фразу подписью таблицы, второй раз её
+        # не добавляем — иначе шапка задваивается и зря съедает бюджет.
+        def same_text(a: str, b: str) -> bool:
+            return a[:40].strip() == b[:40].strip() if a and b else False
+
+        head_lines = []
+        if lead and not same_text(lead, caption) and lead not in caption:
+            head_lines.append(lead)
+        head_lines.append(caption)
         if any(header):
             head_lines.append("Колонки: " + " | ".join(header))
         head = "\n".join(head_lines)
@@ -1538,7 +1684,10 @@ class EoszStructureParser(Component):
                 else cell[: self.HEADER_LABEL_CHARS].rstrip() + "…"
                 for cell in header
             ]
-            head_lines = [short_caption]
+            head_lines = []
+            if lead and not same_text(lead, caption) and lead not in caption:
+                head_lines.append(lead[: self.HEADER_LABEL_CHARS])
+            head_lines.append(short_caption)
             if any(short_header):
                 head_lines.append("Колонки: " + " | ".join(short_header))
             head = "\n".join(head_lines)
