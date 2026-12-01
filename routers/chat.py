@@ -10,7 +10,7 @@ from fastapi.responses import (
     StreamingResponse,
 )
 from pydantic import BaseModel
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 import chat_purge
@@ -284,6 +284,11 @@ async def _save_stream_result(
     question: str,
     answer: str | None,
     thinking: str,
+    *,
+    action: str = "send",
+    original_question: str | None = None,
+    replaced_answer: str | None = None,
+    question_already_saved: bool = False,
 ) -> None:
     """Сохраняет вопрос и ответ после завершения потока.
 
@@ -292,6 +297,14 @@ async def _save_stream_result(
 
     ``answer is None`` — поток не дал ответа: сохраняем только вопрос,
     чтобы он не потерялся из истории.
+
+    ``question_already_saved`` — режим перегенерации: вопрос уже лежит в
+    чате (его отредактировали), поэтому второй раз его не добавляем.
+
+    ``action`` попадает в журнал ``llm_request_log``: обычная отправка,
+    перегенерация после правки или повтор после ошибки. Журнал append-only,
+    поэтому каждая попытка генерации остаётся в нём навсегда — это и есть
+    требование корпоративной безопасности «писать любые попытки».
     """
     async with AsyncSessionLocal() as session:
         chat = await session.get(Chat, chat_id)
@@ -302,7 +315,8 @@ async def _save_stream_result(
         chat.title = title
         chat.updated_at = datetime.utcnow()
 
-        session.add(ChatMessage(chat_id=chat_id, role="user", content=question))
+        if not question_already_saved:
+            session.add(ChatMessage(chat_id=chat_id, role="user", content=question))
 
         if answer is not None:
             session.add(
@@ -313,44 +327,45 @@ async def _save_stream_result(
                     thinking=thinking or None,
                 )
             )
-            session.add(
-                LLMRequestLog(
-                    user_id=username,
-                    flow_id=flow_id,
-                    chat_id=chat_id,
-                    chat_title=title,
-                    question=question,
-                    answer=answer,
-                    thinking=thinking or None,
-                )
+        # Журнал пишем и при неудаче: сама попытка генерации — уже событие,
+        # которое должно быть зафиксировано (answer останется пустым).
+        session.add(
+            LLMRequestLog(
+                user_id=username,
+                flow_id=flow_id,
+                chat_id=chat_id,
+                chat_title=title,
+                question=question,
+                answer=answer or "",
+                thinking=thinking or None,
+                action=action,
+                original_question=original_question,
+                replaced_answer=replaced_answer,
             )
+        )
 
         await session.commit()
 
 
-@router.post("/chat/{flow_id}/{chat_id}/send-stream")
-async def chat_send_stream(
+def _stream_response(
+    *,
     flow_id: str,
     chat_id: str,
-    payload: MessagePayload,
-    request: Request,
-    db: AsyncSession = Depends(get_db),
+    text_in: str,
+    username: str,
+    title: str,
+    action: str = "send",
+    original_question: str | None = None,
+    replaced_answer: str | None = None,
+    question_already_saved: bool = False,
 ):
-    """Потоковый ответ: отдаёт токены по мере генерации (SSE)."""
-    if not await _is_published(db, flow_id):
-        raise HTTPException(status_code=403, detail="Агент не опубликован")
+    """SSE-ответ с генерацией — общий путь для отправки и перегенерации.
 
-    user = get_current_user(request)
-    chat = await _get_chat_or_404(db, chat_id, flow_id, user["username"])
-
-    text_in = payload.message.strip()
-    if not text_in:
-        raise HTTPException(status_code=400, detail="Пустое сообщение")
-
-    username = user["username"]
-    title = chat.title
-    if title == "Новый чат":
-        title = text_in.split("\n")[0].strip()[:60] or "Новый чат"
+    Отправка и перегенерация отличаются только тем, что делать с вопросом:
+    при перегенерации он уже отредактирован и лежит в чате. Всё остальное
+    (стрим токенов, выбор «мышления», дозапись журнала) совпадает, поэтому
+    логика живёт здесь, а не дублируется в двух эндпоинтах.
+    """
 
     async def event_stream():
         client = LangflowClient()
@@ -402,13 +417,20 @@ async def chat_send_stream(
             if final_thinking and not thinking:
                 thinking = final_thinking.strip()
 
+        save_kwargs = dict(
+            action=action,
+            original_question=original_question,
+            replaced_answer=replaced_answer,
+            question_already_saved=question_already_saved,
+        )
+
         if not answer:
             logger.warning(
                 "Стрим чата %s/%s не дал ответа: %s", flow_id, chat_id, failed
             )
             try:
                 await _save_stream_result(
-                    chat_id, flow_id, username, title, text_in, None, ""
+                    chat_id, flow_id, username, title, text_in, None, "", **save_kwargs
                 )
             except Exception:  # noqa: BLE001
                 logger.exception("Не удалось сохранить вопрос чата %s", chat_id)
@@ -420,7 +442,7 @@ async def chat_send_stream(
 
         try:
             await _save_stream_result(
-                chat_id, flow_id, username, title, text_in, answer, thinking
+                chat_id, flow_id, username, title, text_in, answer, thinking, **save_kwargs
             )
         except Exception:  # noqa: BLE001
             logger.exception("Не удалось сохранить ответ чата %s", chat_id)
@@ -437,6 +459,133 @@ async def chat_send_stream(
             "Connection": "keep-alive",
             "X-Accel-Buffering": "no",
         },
+    )
+
+
+@router.post("/chat/{flow_id}/{chat_id}/send-stream")
+async def chat_send_stream(
+    flow_id: str,
+    chat_id: str,
+    payload: MessagePayload,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+):
+    """Потоковый ответ: отдаёт токены по мере генерации (SSE)."""
+    if not await _is_published(db, flow_id):
+        raise HTTPException(status_code=403, detail="Агент не опубликован")
+
+    user = get_current_user(request)
+    chat = await _get_chat_or_404(db, chat_id, flow_id, user["username"])
+
+    text_in = payload.message.strip()
+    if not text_in:
+        raise HTTPException(status_code=400, detail="Пустое сообщение")
+
+    title = chat.title
+    if title == "Новый чат":
+        title = text_in.split("\n")[0].strip()[:60] or "Новый чат"
+
+    return _stream_response(
+        flow_id=flow_id,
+        chat_id=chat_id,
+        text_in=text_in,
+        username=user["username"],
+        title=title,
+    )
+
+
+class RegeneratePayload(BaseModel):
+    """Правка вопроса и повторная генерация."""
+
+    message_id: int          # ChatMessage.id того вопроса, который правим
+    message: str             # новая формулировка
+
+
+@router.post("/chat/{flow_id}/{chat_id}/regenerate-stream")
+async def chat_regenerate_stream(
+    flow_id: str,
+    chat_id: str,
+    payload: RegeneratePayload,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+):
+    """Меняет формулировку вопроса и генерирует ответ заново (SSE).
+
+    Правка вопроса — это новый запрос к модели, поэтому для корпоративной
+    безопасности она обязана попасть в журнал. Пишем в ``llm_request_log``
+    отдельную строку с ``action='regenerate'``, исходной формулировкой и
+    заменённым ответом: журнал append-only, так что все попытки видны
+    администратору, даже если сам чат потом удалят.
+
+    В самом чате ответ заменяется, а не дублируется: иначе после двух-трёх
+    правок переписка превращается в свалку.
+    """
+    if not await _is_published(db, flow_id):
+        raise HTTPException(status_code=403, detail="Агент не опубликован")
+
+    user = get_current_user(request)
+    chat = await _get_chat_or_404(db, chat_id, flow_id, user["username"])
+
+    text_in = payload.message.strip()
+    if not text_in:
+        raise HTTPException(status_code=400, detail="Пустое сообщение")
+
+    message = await db.get(ChatMessage, payload.message_id)
+    if message is None or message.chat_id != chat_id:
+        raise HTTPException(status_code=404, detail="Сообщение не найдено")
+    if message.role != "user":
+        raise HTTPException(
+            status_code=400, detail="Править можно только свой вопрос"
+        )
+
+    # Что было до правки — в журнал, чтобы разбор инцидента был возможен.
+    original_question = message.content or ""
+
+    # Ответ (и всё, что после) удаляем из чата: он относился к старой
+    # формулировке. В журнале он остаётся как replaced_answer.
+    after = await db.execute(
+        select(ChatMessage)
+        .where(ChatMessage.chat_id == chat_id, ChatMessage.id > message.id)
+        .order_by(ChatMessage.id.asc())
+    )
+    replaced = after.scalars().all()
+    replaced_answer = next(
+        (m.content for m in replaced if m.role == "assistant"), None
+    )
+
+    await db.execute(
+        delete(ChatMessage).where(
+            ChatMessage.chat_id == chat_id, ChatMessage.id > message.id
+        )
+    )
+    message.content = text_in
+    chat.updated_at = datetime.utcnow()
+
+    title = chat.title
+    if title == "Новый чат":
+        title = text_in.split("\n")[0].strip()[:60] or "Новый чат"
+        chat.title = title
+
+    await db.commit()
+
+    logger.info(
+        "Перегенерация чата %s/%s пользователем %s (сообщение %s)",
+        flow_id,
+        chat_id,
+        user["username"],
+        message.id,
+    )
+
+    return _stream_response(
+        flow_id=flow_id,
+        chat_id=chat_id,
+        text_in=text_in,
+        username=user["username"],
+        title=title,
+        action="regenerate",
+        original_question=original_question,
+        replaced_answer=replaced_answer,
+        question_already_saved=True,
     )
 
 

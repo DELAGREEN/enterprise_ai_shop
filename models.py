@@ -138,6 +138,21 @@ class LLMRequestLog(Base):
     question = Column(Text, nullable=False)
     answer = Column(Text, nullable=True)
     thinking = Column(Text, nullable=True)
+
+    # Что именно сделал пользователь. Для корпоративной безопасности важно
+    # видеть не только «вопрос был», но и каждую попытку генерации:
+    #   send       — обычная отправка;
+    #   regenerate — правка вопроса и повторная генерация;
+    #   retry      — повтор после ошибки flow.
+    # Записи не перезаписываются: новая попытка — новая строка, поэтому
+    # в журнале остаются все формулировки, включая исправленные.
+    action = Column(String(16), nullable=False, default="send", index=True)
+    # Исходная формулировка вопроса до правки (только для regenerate).
+    original_question = Column(Text, nullable=True)
+    # Ответ модели, который был в чате до перегенерации. Нужен, чтобы при
+    # разборе инцидента видеть, что именно заменили.
+    replaced_answer = Column(Text, nullable=True)
+
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)
 
 
