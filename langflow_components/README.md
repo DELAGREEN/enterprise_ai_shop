@@ -23,6 +23,7 @@ langflow_components/
 | `pipeline/qdrant_hybrid_ingest.py` | `Qdrant Hybrid Ingest (Dense + BM25 + progress)` | ваш ингест + отчёт о прогрессе |
 | `pipeline/qdrant_doc_admin.py` | `Qdrant Doc Admin (versions)` | payload-индексы, список редакций, удаление старых версий |
 | `pipeline/eosz_retriever.py` | `EOSZ Hybrid Retriever (Dense + BM25 + refs)` | поиск: точный lookup по номеру, expand-to-parent, 1-hop по ссылкам |
+| `pipeline/qdrant_hybrid_retriever.py` | `Qdrant Hybrid Retriever (Dense + BM25 + RRF)` | ретривер ГОСТ-чата: раньше жил только в `flow.data`, теперь в git |
 | `tools/sync_flows.py` | — | код из репозитория → кубики в Langflow |
 | `tools/fix_agent_prompt.py` | — | русский system prompt в узел Agent |
 | `tools/eval_retrieval.py` | — | бенчмарк поиска: hit@1 / hit@k / MRR |
