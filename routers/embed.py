@@ -215,7 +215,12 @@ async def embed_chat_send(
     db.add(ChatMessage(chat_id=chat.id, role="user", content=text_in))
 
     client = LangflowClient()
-    data = await client.run_flow(flow_id, text_in, session_id=chat.id)
+    data = await client.run_flow(
+        flow_id,
+        text_in,
+        session_id=chat.id,
+        history_messages=config.CHAT_HISTORY_MESSAGES,
+    )
     raw = extract_output_text(data)
     answer, thinking = parse_thinking(raw)
 
@@ -328,7 +333,11 @@ async def embed_chat_send_stream(
 
         try:
             async for kind, chunk in iter_flow_events(
-                client, flow_id, text_in, chat_id
+                client,
+                flow_id,
+                text_in,
+                chat_id,
+                config.CHAT_HISTORY_MESSAGES,
             ):
                 if kind == "thinking":
                     thinking_parts.append(chunk)

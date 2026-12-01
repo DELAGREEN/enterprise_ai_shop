@@ -21,8 +21,13 @@ async def iter_flow_events(
     flow_id: str,
     input_value: str,
     session_id: str | None,
+    history_messages: int | None = None,
 ) -> AsyncIterator[tuple[str, str]]:
     """Поток токенов, разделённый на «мышление» и ответ.
+
+    ``history_messages`` пробрасывается в Langflow: ``0`` — Q&A без истории
+    (значение по умолчанию в ``config.CHAT_HISTORY_MESSAGES``), ``None`` —
+    оставить настройку flow.
 
     Отдаёт:
       * ``("thinking", текст)`` — кусок рассуждения модели;
@@ -36,7 +41,9 @@ async def iter_flow_events(
     splitter = ThinkingSplitter()
     collected: list[str] = []
 
-    async for kind, payload in client.stream_flow(flow_id, input_value, session_id):
+    async for kind, payload in client.stream_flow(
+        flow_id, input_value, session_id, history_messages
+    ):
         if kind in ("error", "final"):
             yield (kind, payload)
             if kind == "error":
