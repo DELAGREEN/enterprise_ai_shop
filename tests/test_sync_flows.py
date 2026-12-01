@@ -187,5 +187,36 @@ class SetFlowInputTests(unittest.TestCase):
         )
 
 
+class CoerceTests(unittest.TestCase):
+    """``--value`` приходит строкой, а входы бывают числовые.
+
+    ``--value 10`` в ``IntInput`` записывал строку ``"10"``: Langflow её
+    сохраняет, и flow падает уже на выполнении (сравнение и ``int()`` с
+    строкой). Тип берём у текущего значения входа.
+    """
+
+    def test_int_stays_int(self):
+        from langflow_components.tools.set_flow_input import coerce
+
+        self.assertEqual(coerce("10", 100), 10)
+        self.assertIsInstance(coerce("10", 100), int)
+
+    def test_float_stays_float(self):
+        from langflow_components.tools.set_flow_input import coerce
+
+        self.assertAlmostEqual(coerce("0.87", 0.5), 0.87)
+
+    def test_bool_accepts_russian_yes(self):
+        from langflow_components.tools.set_flow_input import coerce
+
+        self.assertIs(coerce("да", False), True)
+        self.assertIs(coerce("false", True), False)
+
+    def test_string_is_kept_as_is(self):
+        from langflow_components.tools.set_flow_input import coerce
+
+        self.assertEqual(coerce("ЕОСЗ_NEW", "ЕОСЗ"), "ЕОСЗ_NEW")
+
+
 if __name__ == "__main__":
     unittest.main()

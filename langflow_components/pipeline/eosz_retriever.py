@@ -23,6 +23,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 
 from lfx.custom.custom_component.component import Component
@@ -129,6 +130,25 @@ class EoszRetriever(Component):
                 "BM25) до слияния через RRF."
             ),
         ),
+        StrInput(
+            name="embed_base_url",
+            display_name="Embedding base URL",
+            value="http://vllm-embedding:8080/v1",
+            info=(
+                "Адрес OpenAI-совместимого /v1/embeddings. Если задан, вектор "
+                "запроса считается прямым HTTP-запросом, а подключённая модель "
+                "не используется: langchain-овские OpenAIEmbeddings "
+                "отправляют в API не текст, а токены tiktoken, и вектор "
+                "запроса перестаёт совпадать с векторами документов "
+                "(косинус 0.36). Пусто — считать через подключённую модель."
+            ),
+        ),
+        StrInput(
+            name="embed_model",
+            display_name="Embedding model name",
+            value="Qwen/Qwen3-Embedding-0.6B",
+            info="Имя модели для прямого HTTP-запроса к /v1/embeddings.",
+        ),
         IntInput(
             name="expand_parents",
             display_name="Expand to parent (count)",
@@ -221,7 +241,41 @@ class EoszRetriever(Component):
 
         return QdrantClient(url=self.qdrant_url, timeout=120)
 
+    def _embeddings_url(self) -> str:
+        """Полный адрес /v1/embeddings из ``embed_base_url`` (пусто — не задан)."""
+        base = (getattr(self, "embed_base_url", "") or "").strip().rstrip("/")
+        if not base:
+            return ""
+        if not base.endswith("/v1"):
+            base += "/v1"
+        return base + "/embeddings"
+
+    def _http_embeddings(self, texts: list[str]) -> list[list[float]]:
+        """Прямой вызов /v1/embeddings: в модель уходит текст, а не токены.
+
+        ``EmbeddingModelComponent`` отдаёт langchain-овский
+        ``OpenAIEmbeddings``. Тот при ``check_embedding_ctx_length=True``
+        (значение по умолчанию) отправляет в API **идентификаторы токенов
+        tiktoken**: vLLM декодирует их своим токенизатором, и модель видит
+        другой текст. Вектор запроса уходил в другое место пространства, чем
+        векторы документов (косинус с честным эмбеддингом того же текста —
+        0.36), поэтому dense-поиск отвечал почти случайными фрагментами.
+        """
+        import urllib.request
+
+        url = self._embeddings_url()
+        model = (getattr(self, "embed_model", "") or "").strip()
+        body = json.dumps({"model": model, "input": list(texts)}).encode()
+        request = urllib.request.Request(
+            url, data=body, headers={"Content-Type": "application/json"}
+        )
+        with urllib.request.urlopen(request, timeout=600) as response:
+            payload = json.load(response)
+        return [item["embedding"] for item in payload["data"]]
+
     def _embed_query(self, text: str) -> list[float]:
+        if self._embeddings_url():
+            return self._http_embeddings([text])[0]
         model = self.embedding_model
         if hasattr(model, "embed_query"):
             return model.embed_query(text)
@@ -274,7 +328,12 @@ class EoszRetriever(Component):
 
         Используется ``facet``, а не ``scroll``: на больших коллекциях
         scroll читает payload с диска десятками секунд, facet отвечает
-        мгновенно.
+        мгновенно. Имя аргумента фильтра зависит от версии клиента
+        (``facet_filter`` в новых, ``filter`` в промежуточных), поэтому
+        пробуем оба: с неверным именем клиент бросает ``AssertionError``
+        «Unknown arguments», а прежний код ждал только ``TypeError`` и
+        молча возвращал пустую редакцию. В результате фильтр по редакции
+        отключался целиком, и в выдачу попадали пункты из всех приложений.
         """
         explicit = (self.doc_version or "").strip()
         if explicit:
@@ -294,27 +353,56 @@ class EoszRetriever(Component):
             )
 
         versions: set[str] = set()
-        try:
-            response = client.facet(
-                collection_name=self.collection_name,
-                key="doc_version",
-                limit=50,
-                filter=point_filter,
+        if point_filter is not None:
+            attempts = (
+                {"facet_filter": point_filter},
+                {"filter": point_filter},
             )
-            versions = {str(hit.value) for hit in response.hits if hit.value}
-        except TypeError:
-            # Старые версии клиента не знают аргумент filter.
-            try:
-                response = client.facet(
-                    collection_name=self.collection_name, key="doc_version", limit=50
-                )
+            for extra in attempts:
+                try:
+                    response = client.facet(
+                        collection_name=self.collection_name,
+                        key="doc_version",
+                        limit=50,
+                        **extra,
+                    )
+                except Exception:
+                    continue
                 versions = {str(hit.value) for hit in response.hits if hit.value}
+                if versions:
+                    break
+
+        if not versions and point_filter is not None:
+            # Запасной путь: клиент вообще не умеет facet с фильтром.
+            # Тянем только поле doc_version, поэтому это дешёво даже на
+            # шести тысячах точек.
+            try:
+                points, _ = client.scroll(
+                    collection_name=self.collection_name,
+                    limit=64,
+                    with_payload=["doc_version"],
+                    with_vectors=False,
+                    scroll_filter=point_filter,
+                )
+                versions = {
+                    str((point.payload or {}).get("doc_version"))
+                    for point in points
+                    if (point.payload or {}).get("doc_version")
+                }
             except Exception:
                 versions = set()
-        except Exception:
-            versions = set()
 
         if not versions:
+            # Молчать нельзя: без редакции в выдачу попадут пункты из всех
+            # приложений сразу, а выглядеть это будет как «модель путает
+            # пункты», а не как сломанный фильтр.
+            try:
+                self.log(
+                    f"не удалось определить редакцию в {self.collection_name}: "
+                    "фильтр по doc_version отключён"
+                )
+            except Exception:
+                pass
             return ""
         return max(versions)
 
@@ -722,16 +810,49 @@ class EoszRetriever(Component):
         return ", ".join(bits)
 
     @staticmethod
+    def _result_sort_key(hit: dict, prefer_main: bool = True) -> tuple:
+        """Порядок выдачи: точное попадание, основная часть, затем score.
+
+        ``prefer_main`` включается, когда номер приложения в вопросе не
+        назван: тогда «п. 5.2.2» — это пункт основной части документа.
+        Одноимённый пункт приложения (в ЕОСЗ это Приложение 5) остаётся в
+        выдаче, но ниже: раньше он выигрывал по близости вектора, и модель
+        отвечала «такого пункта в документации нет».
+        """
+        if hit["source"] != "exact":
+            rank = 2
+        elif prefer_main and hit["payload"].get("appendix_no"):
+            rank = 1
+        else:
+            rank = 0
+        return (
+            rank,
+            -hit["score"],
+            hit["payload"].get("page_from") or 0,
+            str(hit["point_id"]),
+        )
+
+    @staticmethod
     def _dedupe_key(hit: dict) -> str:
+        """Ключ, по которому два попадания считаются одним и тем же.
+
+        Номер пункта уникален только внутри своей части документа: «п. 5.2.2»
+        есть и в главе 5, и в Приложении 5. Ключ без приложения склеивал их,
+        и в выдаче оставался тот пункт, который оказался ближе по вектору —
+        пункт приложения. На вопрос «что устанавливает пункт 5.2.2?» модель
+        получала Приложение 5 и отвечала, что такого пункта в документации
+        нет. Поэтому приложение входит в ключ.
+        """
         payload = hit["payload"]
+        scope = payload.get("appendix_no") or ""
         clause = payload.get("clause_key")
         if clause:
-            return f"clause::{clause}"
+            return f"clause::{scope}::{clause}"
         caption = payload.get("table_caption")
         if caption:
-            return f"table::{caption}::{payload.get('row_range')}"
+            return f"table::{scope}::{caption}::{payload.get('row_range')}"
         text = payload.get("text") or ""
-        return "text::" + text[:120]
+        return f"text::{scope}::" + text[:120]
 
     def _assemble(
         self, client, hits: list[dict], version: str, dense: list[float]
@@ -870,18 +991,17 @@ class EoszRetriever(Component):
             # приоритет ref вытеснял сильно релевантные hybrid-попадания
             # (например, Приложение 9 из вопроса про аукцион).
             #
+            # Если номер приложения в вопросе не назван, «п. 5.2.2» — это
+            # пункт основной части: в Приложении 5 есть свой «п. 5.2.2», и по
+            # близости вектора он обгонял главу 5. Модель получала пункт из
+            # приложения и отвечала «такого пункта в документации нет».
+            prefer_main = not parsed["appendixes"]
+
             # Ничьи разрешаем детерминированно (страница, затем point id):
             # RRF часто даёт одинаковый счёт нескольким кандидатам, и без
             # этого «первый» результат менялся от запуска к запуску —
             # hit@1 на одном и том же наборе скакал 60–90%.
-            ordered.sort(
-                key=lambda hit: (
-                    0 if hit["source"] == "exact" else 1,
-                    -hit["score"],
-                    hit["payload"].get("page_from") or 0,
-                    str(hit["point_id"]),
-                )
-            )
+            ordered.sort(key=lambda hit: self._result_sort_key(hit, prefer_main))
 
             return self._assemble(client, ordered, version, dense)
         finally:
