@@ -41,6 +41,23 @@ def node_matches(node: dict, component: str, node_id: str | None) -> bool:
     ) == component
 
 
+def coerce(value: str, current):
+    """Приводит значение из командной строки к типу текущего значения.
+
+    ``--value 10`` иначе записывает в ``IntInput`` строку ``"10"``: Langflow
+    сохраняет её как есть, и компонент падает уже во время работы flow —
+    ``'10'`` вместо ``10`` ломает сравнения и ``int()``. Из скрипта эта
+    ошибка не видна, поэтому тип восстанавливаем здесь.
+    """
+    if isinstance(current, bool):
+        return value.strip().lower() in {"1", "true", "да", "yes", "on"}
+    if isinstance(current, int):
+        return int(value)
+    if isinstance(current, float):
+        return float(value)
+    return value
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--flow", required=True, help="flow_id")
@@ -79,12 +96,13 @@ def main() -> int:
     changed = False
     for node_id, entry in matched:
         have = entry["value"]
-        if have == args.value:
-            print(f"  {node_id}: {args.input} уже {args.value!r}")
+        wanted = coerce(args.value, have)
+        if have == wanted:
+            print(f"  {node_id}: {args.input} уже {wanted!r}")
             continue
-        print(f"  {node_id}: {args.input} {have!r} -> {args.value!r}")
+        print(f"  {node_id}: {args.input} {have!r} -> {wanted!r}")
         if args.apply:
-            entry["value"] = args.value
+            entry["value"] = wanted
             changed = True
 
     if not (args.apply and changed):

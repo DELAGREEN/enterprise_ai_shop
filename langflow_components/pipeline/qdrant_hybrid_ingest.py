@@ -14,6 +14,7 @@ enterprise_ai_shop (``progress_url`` приходит через tweaks).
 
 from __future__ import annotations
 
+import json
 import math
 import time
 import uuid
@@ -104,6 +105,25 @@ class QdrantHybridIngest(Component):
             display_name="Sparse vector name",
             value="text-sparse",
             info="Имя sparse-вектора (BM25). Должно совпадать с ретривером.",
+        ),
+        StrInput(
+            name="embed_base_url",
+            display_name="Embedding base URL",
+            value="http://vllm-embedding:8080/v1",
+            info=(
+                "Адрес OpenAI-совместимого /v1/embeddings. Если задан, "
+                "эмбеддинги считаются прямым HTTP-запросом, а подключённая "
+                "модель не используется: langchain-овские OpenAIEmbeddings "
+                "отправляют в API не текст, а токены tiktoken, и вектор "
+                "перестаёт соответствовать тексту. Пусто — считать через "
+                "подключённую модель."
+            ),
+        ),
+        StrInput(
+            name="embed_model",
+            display_name="Embedding model name",
+            value="Qwen/Qwen3-Embedding-0.6B",
+            info="Имя модели для прямого HTTP-запроса к /v1/embeddings.",
         ),
         IntInput(
             name="max_embed_chars",
@@ -204,10 +224,46 @@ class QdrantHybridIngest(Component):
 
     # ------------------------------------------------------------- эмбеддинги ---
 
+    def _embeddings_url(self) -> str:
+        """Полный адрес /v1/embeddings из ``embed_base_url`` (пусто — не задан)."""
+        base = (getattr(self, "embed_base_url", "") or "").strip().rstrip("/")
+        if not base:
+            return ""
+        if not base.endswith("/v1"):
+            base += "/v1"
+        return base + "/embeddings"
+
+    def _http_embeddings(self, texts: list[str]) -> list[list[float]]:
+        """Прямой вызов /v1/embeddings: в модель уходит текст, а не токены.
+
+        ``EmbeddingModelComponent`` отдаёт langchain-овский
+        ``OpenAIEmbeddings``, а тот при ``check_embedding_ctx_length=True``
+        (значение по умолчанию) отправляет в API **идентификаторы токенов
+        tiktoken**. vLLM декодирует их своим токенизатором, поэтому модель
+        видит другой текст: косинус между вектором «через компонент» и
+        честным эмбеддингом того же запроса — 0.36. Из-за этого dense-поиск
+        выдавал почти случайные фрагменты, а вопросы без номера пункта
+        («какие способы применимы при закупке ОКР на 5 млн») получали ответ
+        «в документации этого нет».
+        """
+        import urllib.request
+
+        url = self._embeddings_url()
+        model = (getattr(self, "embed_model", "") or "").strip()
+        body = json.dumps({"model": model, "input": list(texts)}).encode()
+        request = urllib.request.Request(
+            url, data=body, headers={"Content-Type": "application/json"}
+        )
+        with urllib.request.urlopen(request, timeout=600) as response:
+            payload = json.load(response)
+        return [item["embedding"] for item in payload["data"]]
+
     def _embed_one(self, text: str):
         """Один текст → вектор или None. Первую ошибку запоминаем целиком."""
-        model = self.embedding_model
         try:
+            if self._embeddings_url():
+                return self._http_embeddings([text])[0]
+            model = self.embedding_model
             if hasattr(model, "embed_query"):
                 return model.embed_query(text)
             return model.embed_documents([text])[0]
@@ -253,7 +309,10 @@ class QdrantHybridIngest(Component):
         даже частями.
         """
         try:
-            vectors = self.embedding_model.embed_documents(texts)
+            if self._embeddings_url():
+                vectors = self._http_embeddings(texts)
+            else:
+                vectors = self.embedding_model.embed_documents(texts)
             if len(vectors) == len(texts):
                 return vectors
             self.log(
@@ -514,7 +573,7 @@ class QdrantHybridIngest(Component):
         )
 
         # Определяем размерность dense по пробному запросу
-        probe = self.embedding_model.embed_query("probe")
+        probe = self._embed_one("probe") or self.embedding_model.embed_query("probe")
         dense_size = len(probe)
 
         client = QdrantClient(url=self.qdrant_url, timeout=120)

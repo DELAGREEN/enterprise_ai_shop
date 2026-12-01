@@ -87,6 +87,114 @@ REF_PATTERNS = (
 
 LABEL_PAGE_FURNITURE = {"page_header", "page_footer", "document_index"}
 
+# Перенос слова внутри ячейки таблицы: Docling отдаёт «опытно-
+# конструкторских», «проектно- изыскательские». Для поиска это два разных
+# токена: вопрос «при закупке опытно-конструкторских работ» такой чанк не
+# находит — ответ лежал на 24-м месте из 37. Склеиваем только дефис с
+# пробелом между буквами: «- по разработке», «закупки - победителю» и
+# перечисления «а) … б)» остаются как есть.
+RE_HYPHEN_BREAK = re.compile(r"(\w)-[ \u00a0]+(\w)")
+
+
+def join_cells(row: list[str]) -> str:
+    """Склеивает ячейки строки таблицы и убирает переносы внутри слов."""
+    return " | ".join(RE_HYPHEN_BREAK.sub(r"\1-\2", cell) for cell in row)
+
+
+# Начало подпункта внутри ячейки: «а) », «б) ». До него стоит вводная фраза
+# пункта («Обеспечение заявки на участие в закупке возвращается:»), после —
+# сам перечень.
+RE_INLINE_SUBITEM = re.compile(r"(?<=\s)(?=[а-яё]\)\s)")
+
+
+def row_identity(cells: list[str], limit: int = 120) -> str:
+    """Короткая привязка к строке таблицы: номер пункта и вводная фраза.
+
+    В Приложении 12 строка — «4. | Обеспечение заявки на участие в закупке
+    возвращается: а) … д) …». Первая ячейка здесь только номер, а
+    содержание длиной в страницу, поэтому привязка выходила «4.» — кусок с
+    пунктом «д) … победителю закупки» не находился по вопросу о сроке
+    возврата обеспечения (25-е место из 26). У длинной ячейки берётся
+    начало — до первого подпункта.
+
+    На стр. 29 наоборот: длинная ячейка — перечень работ, а способ закупки
+    стоит отдельной короткой ячейкой. Короткие ячейки входят в привязку
+    целиком, поэтому «запрос предложений/ конкурс» остаётся на месте.
+    """
+    pieces: list[str] = []
+    for cell in cells:
+        text = (cell or "").strip()
+        if not text:
+            continue
+        if len(text) > limit:
+            cut = RE_INLINE_SUBITEM.search(text)
+            if cut and 20 <= cut.start() <= limit:
+                # До первого подпункта — вводная фраза пункта целиком,
+                # вместе с двоеточием: она и служит привязкой.
+                text = text[: cut.start()].rstrip()
+            else:
+                text = text[:limit].rstrip(" ,;:-—")
+        if text:
+            pieces.append(text)
+    return RE_HYPHEN_BREAK.sub(r"\1-\2", " | ".join(pieces))
+
+
+# Ячейка-значение в широкой таблице короткая: «запрос предложений/ конкурс»,
+# «конкурс», «свыше 20». Всё, что длиннее, — описание предмета закупки, а не
+# значение столбца.
+ROW_FACT_CHARS = 60
+
+
+def row_facts(row: list[str], header: list[str], limit: int = ROW_FACT_CHARS) -> str:
+    """Пары «столбец — значение» для коротких ячеек строки.
+
+    На стр. 29 ЕОСЗ строка таблицы выглядит так::
+
+        Вид продукции                | до 10 | свыше 10 до 20 | свыше 20
+        2. Закупка работ (услуг):    | запрос предложений/ конкурс
+
+    Длинная ячейка — перечень работ (страница текста), короткие — способ
+    закупки. После склейки в строку «…технологических; - по проведению
+    опытов… | запрос предложений/ конкурс | …» связь «это значение
+    относится к этим столбцам» теряется: в тексте нет ни одного «млн», рядом
+    с которым стоял бы способ закупки. На вопрос «какие способы применимы
+    при закупке ОКР на 5 млн и более» модель отвечала «в документации нет»,
+    хотя ответ в чанке есть.
+
+    Поэтому для строк, которые не влезают в чанк, перечисляем короткие
+    ячейки вместе с их столбцами: «до 10 включительно: запрос предложений/
+    конкурс; свыше 10 до 20 включительно: запрос предложений/ конкурс».
+    Значение объединённой ячейки повторяется под каждым столбцом, который
+    она накрывает, — это и есть ответ на вопрос про диапазон.
+    """
+    facts: list[str] = []
+    has_description = False
+    for column, cell in enumerate(row):
+        value = (cell or "").strip()
+        if not value:
+            continue
+        if len(value) > limit:
+            has_description = True
+            continue
+        title = (header[column] if column < len(header) else "").strip()
+        if not title or title == value:
+            continue
+        # «__», «—», «2» — не значение, а заполнитель бланка: в парах они
+        # только добавляют шум («№: 2; Действия при недостижении
+        # результата: __»), и табличные чанки начинают походить друг на
+        # друга сильнее, чем на свой вопрос.
+        if not re.search(r"[а-яёa-z]", value, re.IGNORECASE):
+            continue
+        fact = f"{title}: {value}"
+        if fact not in facts:
+            facts.append(fact)
+
+    # Пары нужны только там, где рядом с коротким значением стоит длинное
+    # описание: в обычной таблице шапка и так над строками.
+    if not has_description:
+        return ""
+    return "; ".join(facts)
+
 
 def split_words(text: str, step_chars: int) -> list[str]:
     """Режет текст на куски ~``step_chars``, не разрывая слов.
@@ -699,7 +807,7 @@ class EoszStructureParser(Component):
         if (
             chunk_type == "child"
             and meta.get("block_type") == "table"
-            and not self._table_has_rows(body)
+            and not self._table_has_rows(body, meta.get("table_columns"))
         ):
             self.log(f"пропущен табличный чанк без строк данных: {head[:120]}")
             return
@@ -730,18 +838,39 @@ class EoszStructureParser(Component):
         return {"texts": [], "tokens": 0, "chars": 0, "meta": cleaned, "pages": []}
 
     @staticmethod
-    def _table_has_rows(body: str) -> bool:
+    def _table_has_rows(body: str, columns=None) -> bool:
         """Есть ли в теле таблицы хоть одна строка данных.
 
         Тело табличного чанка — подпись, строка «Колонки: …» и строки
         данных. Если после «Колонки:» ничего нет, чанк бесполезен: он
         находится по названиям столбцов, но ответа в нём нет.
+
+        «Колонки:» может оказаться не в начале строки: ``_hard_split``
+        склеивает предложения пробелом, и кусок выглядит как
+        «2. Условия выбора способа закупки: Колонки: Вид продукции | …».
+        Поэтому ищем маркер в любом месте, а остаток сверяем с настоящими
+        названиями столбцов из payload.
         """
-        lines = [line.strip() for line in body.split("\n")]
-        for index, line in enumerate(lines):
-            if line.startswith("Колонки:"):
-                return any(lines[index + 1:])
-        return True
+        pos = body.find("Колонки:")
+        if pos < 0:
+            return True
+
+        rest = body[pos + len("Колонки:"):]
+        if columns:
+            joined = " | ".join(str(c).strip() for c in columns if str(c).strip())
+            if joined:
+                # Шапка могла быть обрезана при сборке («…»), поэтому
+                # сравниваем нормализованные строки: остаток — это начало
+                # настоящей шапки, а не данные.
+                norm = lambda s: re.sub(r"[\s|]+", " ", s).strip()  # noqa: E731
+                head = norm(rest).rstrip("…").strip()
+                if head and norm(joined).startswith(head):
+                    return False
+                for probe in (joined, joined[:60]):
+                    if probe and probe in rest:
+                        rest = rest.replace(probe, "", 1)
+                        break
+        return bool(rest.strip(" |\n\t"))
 
     def _trim_body_to_limit(self, head: str, body: str, limit: int) -> str:
         """Укорачивает тело чанка так, чтобы ``head + body`` влезло в лимит.
@@ -965,6 +1094,37 @@ class EoszStructureParser(Component):
         if buf:
             chunks.append(" ".join(buf).strip())
         return [c for c in chunks if c]
+
+    def _balanced_split(self, text: str, max_tokens: int) -> list[str]:
+        """Режет текст на части, примерно равные по размеру.
+
+        ``_hard_split`` набивает каждый кусок жадно под лимит, поэтому
+        последнему остаётся огрызок. Для «портянки» из таблицы это плохо:
+        в огрызке оказывается последний подпункт («д) в течение 5 (пяти)
+        рабочих дней … - победителю закупки»), а привязка к пункту уже
+        израсходована на предыдущих кусках. Ровная нарезка оставляет
+        хвост строки с предыдущим куском и даёт место под привязку.
+
+        Если текст влезает целиком — возвращается один кусок: тогда
+        привязка к пункту добавляется к нему без риска разорвать перечень.
+        """
+        total = self.count_tokens(text)
+        if total <= max_tokens:
+            return [text]
+
+        greedy = self._hard_split(text, max_tokens)
+        if len(greedy) <= 1:
+            return greedy
+
+        # Целевой размер части — ровно столько, чтобы частей осталось
+        # столько же, сколько при жадной нарезке. Нижней границы нет:
+        # она поднимала цель выше лимита и часть вылезала за бюджет.
+        target = max(1, -(-total // len(greedy)))
+        balanced = self._hard_split(text, target)
+        # Целевой размер мог оказаться слишком мелким для длинного
+        # предложения — тогда частей станет больше. Оставляем жадную
+        # нарезку: лишние чанки хуже, чем неровный хвост.
+        return balanced if len(balanced) <= len(greedy) else greedy
 
     def _chunk_parts(self, parts: list[str], lead: str, reserve: int = 0) -> list[str]:
         """Группирует абзацы пункта в чанки, повторяя вводную фразу.
@@ -1394,7 +1554,7 @@ class EoszStructureParser(Component):
         # работал бы вовсе.
         if self.extract_refs:
             table_text = head + "\n" + "\n".join(
-                " | ".join(cell for cell in row) for row in rows
+                join_cells(row) for row in rows
             ) + note_block
             refs_raw, ref_keys = self._extract_refs(table_text)
             if ref_keys:
@@ -1417,7 +1577,7 @@ class EoszStructureParser(Component):
 
         def render(rows_slice: list[list[str]]) -> str:
             lines = [head]
-            lines.extend(" | ".join(cell for cell in row) for row in rows_slice)
+            lines.extend(join_cells(row) for row in rows_slice)
             return "\n".join(lines) + note_block
 
         full = render(rows)
@@ -1450,7 +1610,7 @@ class EoszStructureParser(Component):
         cur = 0
         start = 0
         for index, row in enumerate(rows):
-            line = " | ".join(row)
+            line = join_cells(row)
             tokens = self.count_tokens(line)
 
             if tokens > budget:
@@ -1465,22 +1625,50 @@ class EoszStructureParser(Component):
                     self._emit(render(buf), chunk_meta, "child", page, page)
                     buf, cur = [], 0
 
-                identity = " | ".join(cell for cell in row[:2] if cell).strip()[:160]
-                prefix = f"{identity}\n" if identity else ""
+                # Привязка, которая повторяется в каждом куске «портянки».
+                # Обрезать её целиком нельзя: на стр. 29 длинная строка —
+                # это перечень работ, а способ закупки стоит в последней
+                # ячейке («запрос предложений/ конкурс»). При обрезке до 160
+                # символов способ отрезался, и модель видела список работ
+                # без ответа — на вопрос про ОКР отвечала «ответа нет».
+                identity = row_identity(row)
+                # Короткие ячейки строки вместе с их столбцами: без этого
+                # «запрос предложений/ конкурс» стоит в тексте сам по себе,
+                # без единого «млн» рядом, и модель считает, что про
+                # стоимость ничего не сказано (см. row_facts).
+                facts = row_facts(row, header)
+                prefix_lines = [line for line in (identity,) if line]
+                if facts:
+                    prefix_lines.append(f"Значения по колонкам: {facts}")
+                prefix = "\n".join(prefix_lines) + "\n" if prefix_lines else ""
                 # prefix добавляется к каждому куску после нарезки, поэтому
                 # его токены вычитаем из бюджета — иначе «портянка» вылезает
                 # за max_child_tokens ровно на длину привязки к пункту.
                 prefix_tokens = self.count_tokens(prefix) if prefix else 0
+                body = head + "\n" + line + note_block
+                # Хлебная крошка добавляется в _emit уже после нарезки, но
+                # входит в тот же лимит: если её не вычесть, _emit обрежет
+                # тело через _trim_body_to_limit — а тот считает концом
+                # предложения «;» и «:», то есть срежет ровно хвост строки
+                # («д) … победителю закупки»).
+                part_reserve = (
+                    self.count_tokens(self._breadcrumb(meta, page, page)) + 2
+                )
+                part_budget = max(
+                    80, self.max_child_tokens - prefix_tokens - part_reserve
+                )
                 for part_index, sub in enumerate(
-                    self._hard_split(
-                        head + "\n" + line + note_block,
-                        self.max_child_tokens - prefix_tokens,
-                    )
+                    self._balanced_split(body, part_budget)
                 ):
                     chunk_meta = dict(meta)
                     chunk_meta["part"] = f"part_{index}_{part_index}"
                     chunk_meta["row_range"] = f"{index}-{index}"
-                    if part_index and prefix:
+                    # Привязка нужна всем кускам, включая первый. На стр. 369
+                    # («Обеспечение заявки на участие в закупке») первый
+                    # кусок — единственный, и без привязки он терял слова
+                    # «обеспечение заявки»: ответ про срок возврата
+                    # обеспечения падал с 1-го места на 23-е.
+                    if prefix:
                         sub = prefix + sub
                     self._emit(sub, chunk_meta, "child", page, page)
                 start = index + 1

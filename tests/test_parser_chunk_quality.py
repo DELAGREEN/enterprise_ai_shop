@@ -16,7 +16,9 @@
 """
 
 import ast
+import re
 import unittest
+
 from pathlib import Path
 
 PARSER = (
@@ -29,7 +31,12 @@ PARSER = (
 
 
 def load_functions(*names: str) -> dict:
-    """Достаёт модульные функции из компонента, не импортируя его."""
+    """Достаёт модульные функции из компонента, не импортируя его.
+
+    Вместе с функциями берутся константы модуля (``RE_*``, ``MONTHS``):
+    ``join_cells`` использует ``RE_HYPHEN_BREAK``, и без неё ``exec``
+    падает с ``NameError``.
+    """
     source = PARSER.read_text(encoding="utf-8")
     tree = ast.parse(source)
     picked = [
@@ -41,8 +48,15 @@ def load_functions(*names: str) -> dict:
     if missing:
         raise AssertionError(f"в {PARSER.name} нет функций: {sorted(missing)}")
 
-    namespace: dict = {}
-    module = ast.Module(body=picked, type_ignores=[])
+    constants = [
+        node
+        for node in tree.body
+        if isinstance(node, ast.Assign)
+        and all(isinstance(t, ast.Name) and t.id.isupper() for t in node.targets)
+    ]
+
+    namespace: dict = {"re": re}
+    module = ast.Module(body=constants + picked, type_ignores=[])
     exec(compile(module, str(PARSER), "exec"), namespace)  # noqa: S102
     return namespace
 
@@ -60,7 +74,7 @@ def load_methods(*names: str) -> dict:
     if missing:
         raise AssertionError(f"в {PARSER.name} нет методов: {sorted(missing)}")
 
-    namespace: dict = {}
+    namespace: dict = {"re": re}
     module = ast.Module(body=picked, type_ignores=[])
     exec(compile(module, str(PARSER), "exec"), namespace)  # noqa: S102
     return namespace
@@ -214,6 +228,20 @@ class HeaderOnlyTableTests(unittest.TestCase):
     def test_body_without_columns_line_is_not_a_table_header(self):
         self.assertTrue(self.has_rows("1. Общие положения\n1.1. Настоящий документ"))
 
+    def test_inline_columns_line_without_rows(self):
+        # _hard_split склеивает предложения пробелом, поэтому «Колонки:»
+        # оказывается в середине строки, а не в начале.
+        body = ("2. Условия выбора способа закупки: Колонки: Вид продукции | "
+                "Плановая стоимость закупки, млн руб. с НДС")
+        columns = ["Вид продукции", "Плановая стоимость закупки, млн руб. с НДС"]
+        self.assertFalse(self.has_rows(body, columns))
+
+    def test_inline_columns_line_with_row_after(self):
+        body = ("2. Условия: Колонки: Вид продукции | Стоимость\n"
+                "1. Закупка продукции | запрос предложений")
+        columns = ["Вид продукции", "Стоимость"]
+        self.assertTrue(self.has_rows(body, columns))
+
     def test_emit_skips_header_only_table(self):
         emit = self.source[self.source.index("def _emit"):]
         emit = emit[: emit.index("def _new_parent_acc")]
@@ -225,6 +253,148 @@ class HeaderOnlyTableTests(unittest.TestCase):
         flush = flush[: flush.index("def _handle_item")]
         self.assertIn("_breadcrumb(meta, page, page)", flush)
         self.assertIn("reserve", flush)
+
+
+@unittest.skipUnless(PARSER.is_file(), "компонент недоступен")
+class LongRowPrefixTests(unittest.TestCase):
+    """У «портянки» способ закупки отрезался от описания.
+
+    На стр. 29 строка 2 — это длинный перечень работ (НИР, ОКР, услуги…),
+    а способ закупки стоит в последней ячейке («запрос предложений/
+    конкурс»). Привязка к строке обрезалась до 160 символов, поэтому
+    способ в неё не попадал: поиск отдавал кусок со списком работ, а
+    ответа в нём не было. На вопрос «какие способы применимы при закупке
+    ОКР на 5 млн» модель отвечала «ответа нет», хотя ответ в документе
+    есть.
+    """
+
+    def setUp(self):
+        self.source = PARSER.read_text(encoding="utf-8")
+        flush = self.source[self.source.index("def _flush_table"):]
+        self.flush = flush[: flush.index("def _handle_item")]
+        self.row_identity = load_functions("row_identity")["row_identity"]
+
+    def test_tail_cells_go_into_the_prefix(self):
+        # Способ закупки стоит в последней ячейке — без него кусок со
+        # списком работ не отвечает на вопрос.
+        self.assertIn("row_identity(row)", self.flush)
+
+    def test_prefix_is_not_cut_to_160_chars(self):
+        self.assertNotIn('if cell).strip()[:160]', self.flush)
+
+    def test_identity_is_not_just_the_item_number(self):
+        # «4.» ничего не говорит о пункте: у длинной ячейки берётся
+        # вводная фраза до первого подпункта.
+        identity = self.row_identity(
+            ["4.", "Обеспечение заявки на участие в закупке возвращается: "
+                   "а) в течение 5 (пяти) рабочих дней - всем участникам; "
+                   "д) в течение 5 (пяти) рабочих дней - победителю закупки;"]
+        )
+        self.assertEqual(
+            identity, "4. | Обеспечение заявки на участие в закупке возвращается:"
+        )
+
+    def test_short_cell_with_the_answer_is_kept(self):
+        # Стр. 29: способ закупки — отдельная короткая ячейка.
+        identity = self.row_identity([
+            "2. Закупка работ (услуг): - научно-исследовательских, "
+            "проектно-изыскательские, опытно-конструкторских или технологических;",
+            "запрос предложений/ конкурс",
+        ])
+        self.assertIn("запрос предложений/ конкурс", identity)
+        self.assertTrue(identity.startswith("2. Закупка работ (услуг):"))
+
+    def test_long_cell_without_subitems_is_cut_by_limit(self):
+        identity = self.row_identity(["1.", "слово " * 100])
+        self.assertLessEqual(len(identity), 130)
+
+    def test_every_part_gets_the_prefix(self):
+        # Привязка нужна и первому куску: на стр. 369 он единственный, и
+        # без неё из чанка пропадали слова «обеспечение заявки» — ответ про
+        # срок возврата обеспечения падал с 1-го места на 23-е.
+        self.assertIn("if prefix:", self.flush)
+        self.assertNotIn("if part_index and prefix:", self.flush)
+
+    def test_long_row_is_split_evenly(self):
+        # Жадная нарезка оставляла последнему куску огрызок
+        # («д) … победителю закупки»); ровная оставляет хвост с перечнем.
+        self.assertIn("_balanced_split", self.flush)
+
+    def test_breadcrumb_is_reserved_for_long_rows_too(self):
+        # Иначе _emit обрежет тело и срежет хвост строки вместе с ответом.
+        self.assertIn("self._breadcrumb(meta, page, page)", self.flush)
+
+    def test_long_row_budget_does_not_shadow_table_budget(self):
+        # `budget` ниже по коду — бюджет строк таблицы. Если ветка
+        # «портянки» перезапишет его своим (меньшим) значением, все
+        # следующие строки таблицы поедут в отдельные чанки.
+        self.assertIn("part_budget", self.flush)
+        self.assertNotIn("budget = max(80, self.max_child_tokens", self.flush)
+
+
+@unittest.skipUnless(PARSER.is_file(), "компонент недоступен")
+class BalancedSplitTests(unittest.TestCase):
+    """Ровная нарезка «портянки»: последний кусок не должен быть огрызком."""
+
+    def setUp(self):
+        namespace = load_methods("_hard_split", "_balanced_split")
+        namespace["split_words"] = load_functions("split_words")["split_words"]
+
+        class Stub:
+            count_tokens = staticmethod(lambda text: max(1, len(text) // 4))
+            _hard_split = namespace["_hard_split"]
+            _balanced_split = namespace["_balanced_split"]
+
+        self.stub = Stub()
+
+    def test_short_text_is_a_single_part(self):
+        self.assertEqual(
+            self.stub._balanced_split("короткая строка таблицы", 100),
+            ["короткая строка таблицы"],
+        )
+
+    def test_parts_fit_the_limit(self):
+        text = " ".join(f"Подпункт {i} описывает условие закупки;" for i in range(12))
+        parts = self.stub._balanced_split(text, 40)
+
+        self.assertGreater(len(parts), 1)
+        for part in parts:
+            self.assertLessEqual(self.stub.count_tokens(part), 40)
+
+    def test_tail_is_not_orphaned(self):
+        text = " ".join(f"Подпункт {i} описывает условие закупки;" for i in range(12))
+        parts = self.stub._balanced_split(text, 40)
+
+        # Огрызок в конце — это ровно случай «д) … победителю закупки»:
+        # он уезжал в отдельный чанк без привязки к пункту.
+        self.assertGreaterEqual(self.stub.count_tokens(parts[-1]), 20)
+
+
+@unittest.skipUnless(PARSER.is_file(), "компонент недоступен")
+class CellJoinTests(unittest.TestCase):
+    """Перенос слова внутри ячейки ломал поиск по составным терминам."""
+
+    def setUp(self):
+        self.join = load_functions("join_cells")["join_cells"]
+
+    def test_cells_are_joined_with_separator(self):
+        self.assertEqual(self.join(["1.", "Двутавр"]), "1. | Двутавр")
+
+    def test_hyphen_break_is_glued(self):
+        # Docling переносит часть слова: «опытно- конструкторских». Вопрос
+        # «при закупке опытно-конструкторских работ» такой чанк не находил.
+        self.assertEqual(
+            self.join(["опытно- конструкторских или технологических"]),
+            "опытно-конструкторских или технологических",
+        )
+
+    def test_list_dashes_are_kept(self):
+        row = ["2. Закупка работ (услуг):", "- по разработке дизайна"]
+        self.assertEqual(self.join(row), "2. Закупка работ (услуг): | - по разработке дизайна")
+
+    def test_dash_between_words_with_spaces_is_kept(self):
+        # «закупки - победителю»: дефис отделён пробелами, это не перенос.
+        self.assertEqual(self.join(["закупки - победителю"]), "закупки - победителю")
 
 
 if __name__ == "__main__":
