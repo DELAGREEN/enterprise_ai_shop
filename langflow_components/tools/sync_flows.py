@@ -44,6 +44,7 @@ COMPONENTS = {
     "UniversalGostParser": "parsers/gost/universal_gost_parser.py",
     "QdrantHybridIngest": "pipeline/qdrant_hybrid_ingest.py",
     "EoszRetriever": "pipeline/eosz_retriever.py",
+    "QdrantHybridRetriever": "pipeline/qdrant_hybrid_retriever.py",
     "QdrantDocAdmin": "pipeline/qdrant_doc_admin.py",
 }
 
