@@ -272,7 +272,7 @@ class LongRowPrefixTests(unittest.TestCase):
         self.source = PARSER.read_text(encoding="utf-8")
         flush = self.source[self.source.index("def _flush_table"):]
         self.flush = flush[: flush.index("def _handle_item")]
-        self.row_identity = load_functions("row_identity")["row_identity"]
+        self.row_identity = load_functions("row_identity", "inline_intro")["row_identity"]
 
     def test_tail_cells_go_into_the_prefix(self):
         # Способ закупки стоит в последней ячейке — без него кусок со
