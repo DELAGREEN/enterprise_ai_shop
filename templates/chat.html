@@ -371,7 +371,6 @@
         line-height: 1.45;
     }
     .msg-editor .row { display: flex; gap: 8px; flex-wrap: wrap; }
-    .msg-editor .hint { font-size: .72rem; color: var(--text-muted); }
 
     /* ---------- Картинки из документов ----------
        Чанк приходит с markdown-картинкой (/media/...). Крупная картинка
@@ -956,15 +955,10 @@ function openMessageEditor(msgDiv, content) {
     cancel.className = 'secondary';
     cancel.textContent = 'Отмена';
 
-    const hint = document.createElement('div');
-    hint.className = 'hint';
-    hint.textContent = 'Правка попадает в журнал запросов: администратор увидит и старую, и новую формулировку.';
-
     row.appendChild(save);
     row.appendChild(cancel);
     form.appendChild(ta);
     form.appendChild(row);
-    form.appendChild(hint);
 
     const close = () => {
         form.remove();

@@ -416,6 +416,19 @@ class RegenerateButtonTests(unittest.TestCase):
         # Переименование не должно менять поведение: тот же эндпоинт.
         self.assertIn("regenerate-stream", self.html)
 
+    def test_no_journal_hint_in_editor(self):
+        # Пояснение про журнал убрано: в редакторе остаются только
+        # поле ввода и две кнопки.
+        self.assertNotIn("Правка попадает в журнал", self.html)
+        self.assertNotIn(".msg-editor .hint", self.html)
+
+    def test_editor_still_has_textarea_and_buttons(self):
+        body = self.html.split("function openMessageEditor", 1)[1]
+        body = body.split("const close =", 1)[0]
+        self.assertIn("document.createElement('textarea')", body)
+        self.assertIn("save.textContent = 'Отправить'", body)
+        self.assertIn("cancel.textContent = 'Отмена'", body)
+
 
 if __name__ == "__main__":
     unittest.main()
