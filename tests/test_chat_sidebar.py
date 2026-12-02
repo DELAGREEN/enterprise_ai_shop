@@ -26,7 +26,7 @@ ROOT = Path(__file__).resolve().parent.parent
 CHAT = ROOT / "templates" / "chat.html"
 
 
-def render_chat() -> str:
+def render_chat(chats=None) -> str:
     ctx = {
         "flow_id": "flow-1",
         "chat": SimpleNamespace(id="chat-1"),
@@ -34,7 +34,17 @@ def render_chat() -> str:
         "files_detailed_hint": "",
         "files_accept": ".pdf",
         "files_hint": "",
-        "chats": [],
+        # Один чат по умолчанию: без него нечего выделять, и тесты на
+        # чекбоксы проверяли бы пустую разметку.
+        "chats": chats if chats is not None else [
+            SimpleNamespace(id="chat-1", title="Первый", created_at=None),
+            SimpleNamespace(id="chat-2", title="Второй", created_at=None),
+        ],
+        "name": "Агент",
+        "user": {"username": "admin"},
+        "messages": [],
+        "supports_files": False,
+        "show_thinking": False,
     }
     return templates.TemplateResponse("chat.html", ctx).body.decode()
 
@@ -233,9 +243,94 @@ class SidebarNewChatTests(unittest.TestCase):
     def test_panel_button_hides_with_sidebar(self):
         # Кнопка живёт внутри панели, значит скрывается вместе с ней —
         # это и просили: кнопка «на скрываемой боковой панели».
-        sidebar = self.html.split('<aside class="sidebar">', 1)[1]
+        sidebar = self.html.split('<aside class="sidebar" id="sidebar">', 1)[1]
         sidebar = sidebar.split("</aside>", 1)[0]
         self.assertIn("sidebar-new-chat", sidebar)
+
+
+@unittest.skipUnless(CHAT.is_file(), "шаблон недоступен")
+class BulkSelectTests(unittest.TestCase):
+    """Режим выделения нескольких чатов с массовым удалением."""
+
+    def setUp(self):
+        self.html = render_chat()
+
+    def test_toggle_button_exists_in_panel(self):
+        self.assertIn('id="selectModeBtn"', self.html)
+        self.assertIn("ico-select", self.html)
+
+    def test_every_chat_has_a_checkbox(self):
+        self.assertEqual(self.html.count('class="pick"'), 2)  # два чата в фикстуре
+        self.assertIn('type="checkbox"', self.html)
+        self.assertIn('value="chat-1"', self.html)
+        self.assertIn('value="chat-2"', self.html)
+
+    def test_delete_bar_has_delete_and_cancel(self):
+        self.assertIn('id="bulkDeleteBtn"', self.html)
+        self.assertIn('id="cancelSelectBtn"', self.html)
+        self.assertIn("Удалить", self.html)
+        self.assertIn("Отмена", self.html)
+
+    def test_delete_is_disabled_until_selection(self):
+        start = self.html.find('id="bulkDeleteBtn"')
+        tag = self.html[start:self.html.find(">", start)]
+        self.assertIn("disabled", tag)
+
+    def test_checkboxes_hidden_outside_select_mode(self):
+        css = self.html.split(".chat-item .pick {", 1)[1].split("}", 1)[0]
+        self.assertIn("display: none", css)
+        self.assertIn(".sidebar.select-mode .chat-item .pick", self.html)
+
+    def test_row_actions_hidden_in_select_mode(self):
+        # Иначе «переименовать/удалить» перекрывают чекбокс.
+        self.assertIn(
+            ".sidebar.select-mode .chat-item .actions { display: none; }",
+            self.html,
+        )
+
+    def test_click_in_select_mode_does_not_navigate(self):
+        body = self.html.split("// Клик по строке в режиме выделения", 1)[1]
+        body = body.split("});", 1)[0]
+        self.assertIn("preventDefault", body)
+        self.assertIn("select-mode", body)
+
+    def test_click_on_checkbox_is_not_toggled_twice(self):
+        # Двойное переключение делает выбор «неотзывчивым».
+        body = self.html.split("// Клик по строке в режиме выделения", 1)[1]
+        body = body.split("});", 1)[0]
+        self.assertIn("closest('.pick')", body)
+
+    def test_exiting_mode_clears_selection(self):
+        body = self.html.split("function setSelectMode", 1)[1]
+        body = body.split("\n}", 1)[0]
+        self.assertIn("input.checked = false", body)
+        self.assertIn("remove('picked')", body)
+
+    def _handler(self) -> str:
+        """Тело обработчика массового удаления.
+
+        Резать по `});` нельзя: внутри есть `fetch(...)`, и первая же такая
+        скобка обрывает текст раньше проверяемых строк.
+        """
+        body = self.html.split("bulkDeleteBtn.addEventListener", 1)[1]
+        return body.split("/* ---------- Инлайн-редактирование", 1)[0]
+
+    def test_bulk_delete_posts_ids(self):
+        body = self._handler()
+        self.assertIn("delete-selected", body)
+        self.assertIn("chat_ids", body)
+        self.assertIn("method: 'POST'", body)
+
+    def test_removes_rows_after_delete(self):
+        self.assertIn("item.remove()", self._handler())
+
+    def test_navigates_away_if_open_chat_deleted(self):
+        body = self._handler()
+        self.assertIn("ids.includes(chatId)", body)
+        self.assertIn("window.location.href", body)
+
+    def test_delete_is_confirmed(self):
+        self.assertIn("confirm(", self._handler())
 
 
 if __name__ == "__main__":

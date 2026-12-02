@@ -95,6 +95,7 @@ class RouteSmokeTests(unittest.TestCase):
             "/chat/{flow_id}/{chat_id}/rename",
             "/chat/{flow_id}/{chat_id}/delete",
             "/chat/{flow_id}/new",
+            "/chat/{flow_id}/delete-selected",
             "/embed/chat/{flow_id}",
             "/embed/chat/{flow_id}/{chat_id}/send",
             "/embed/chat/{flow_id}/{chat_id}/send-stream",

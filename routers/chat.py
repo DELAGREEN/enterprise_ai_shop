@@ -614,6 +614,10 @@ class RenamePayload(BaseModel):
     title: str
 
 
+class DeleteSelectedPayload(BaseModel):
+    chat_ids: list[str] = []
+
+
 @router.post("/chat/{flow_id}/{chat_id}/rename")
 async def chat_rename(
     flow_id: str,
@@ -633,6 +637,78 @@ async def chat_rename(
     chat.updated_at = datetime.utcnow()
     await db.commit()
     return {"status": "ok", "title": chat.title}
+
+
+@router.post("/chat/{flow_id}/delete-selected")
+async def chat_delete_selected(
+    flow_id: str,
+    payload: DeleteSelectedPayload,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+):
+    """Мягко удаляет несколько чатов одного пользователя.
+
+    Отдельный эндпоинт, а не N вызовов одиночного: иначе пачка из двадцати
+    чатов — это двадцать запросов, двадцать коммитов и двадцать попыток
+    вычистить память в Langflow, каждая со своим таймаутом.
+
+    Чужие и уже удалённые id молча пропускаются: список приходит из UI, где
+    показываются только свои чаты, а гонка (чат удалили в другой вкладке)
+    не должна превращаться в 404 на всю пачку.
+    """
+    user = get_current_user(request)
+    wanted = [cid for cid in dict.fromkeys(payload.chat_ids or []) if cid]
+    if not wanted:
+        raise HTTPException(status_code=400, detail="Не выбрано ни одного чата")
+
+    result = await db.execute(
+        select(Chat).where(
+            Chat.id.in_(wanted),
+            Chat.flow_id == flow_id,
+            Chat.user_id == user["username"],
+            Chat.deleted_at.is_(None),
+        )
+    )
+    chats = list(result.scalars().all())
+    if not chats:
+        return {"deleted": 0, "skipped": len(wanted), "purged": 0}
+
+    now = datetime.utcnow()
+    ids = [chat.id for chat in chats]
+    for chat in chats:
+        chat.deleted_at = now
+        chat.deleted_by = user["username"]
+
+    # Задачи в полёте иначе допишут ответ и создадут сессию заново.
+    await db.execute(
+        update(ProcessingJob)
+        .where(
+            ProcessingJob.chat_id.in_(ids),
+            ProcessingJob.status.in_(["queued", "running"]),
+        )
+        .values(history_saved=True)
+    )
+    await db.commit()
+
+    purged = 0
+    for chat in chats:
+        try:
+            if await chat_purge.purge_deleted_chat(db, chat):
+                purged += 1
+            await db.commit()
+        except Exception:  # noqa: BLE001
+            await db.rollback()
+            logger.exception("Не удалось вычистить память чата %s", chat.id)
+
+    logger.info(
+        "Пользователь %s удалил %s чат(ов) во флоу %s (память вычищена у %s)",
+        user["username"], len(chats), flow_id, purged,
+    )
+    return {
+        "deleted": len(chats),
+        "skipped": len(wanted) - len(chats),
+        "purged": purged,
+    }
 
 
 @router.post("/chat/{flow_id}/{chat_id}/delete")
