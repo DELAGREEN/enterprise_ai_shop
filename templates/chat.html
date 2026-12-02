@@ -68,6 +68,96 @@
     }
     .new-chat-btn[disabled] { opacity: .6; cursor: progress; }
     .new-chat-btn .ico { font-size: 1.05rem; }
+
+    /* ---------- Режим выделения нескольких чатов ----------
+       Как в DeepSeek: кнопка в шапке панели включает чекбоксы, снизу
+       появляется красная «Удалить». В режиме выделения переход по ссылке
+       и кнопки переименования/удаления отключены — иначе клик по строке
+       уводил бы из списка вместо выбора. */
+    .sidebar-header { gap: 8px; }
+    .sidebar-header h3 { flex: 1; }
+    .sidebar-header .icon-btn {
+        padding: 5px 7px;
+        font-size: .95rem;
+        flex: none;
+    }
+    .sidebar.select-mode .sidebar-header .icon-btn {
+        background: var(--primary);
+        color: #fff;
+    }
+
+    /* Чекбокс появляется только в режиме выделения: в обычном списке он
+       отвлекал бы и отнимал ширину у названия. */
+    .chat-item .pick { display: none; }
+    .sidebar.select-mode .chat-item .pick {
+        display: flex;
+        align-items: center;
+        position: absolute;
+        left: 8px;
+        top: 10px;
+        z-index: 2;
+    }
+    .sidebar.select-mode .chat-item { padding-left: 34px; }
+    .sidebar.select-mode .chat-item .actions { display: none; }
+    .sidebar.select-mode .chat-item .link { cursor: pointer; }
+    .chat-item .pick input {
+        width: 16px;
+        height: 16px;
+        margin: 0;
+        accent-color: var(--primary);
+        cursor: pointer;
+    }
+    .chat-item.picked { background: var(--primary-soft); }
+
+    /* Панель действий внизу: показывается, только когда что-то выбрано. */
+    .select-bar {
+        display: none;
+        gap: 6px;
+        padding: 10px 12px;
+        border-top: 1px solid var(--border);
+        align-items: center;
+    }
+    .sidebar.select-mode .select-bar { display: flex; }
+    .select-bar .select-count {
+        flex: 1;
+        min-width: 0;
+        font-size: .78rem;
+        color: var(--text-muted);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+    }
+    .select-bar button {
+        padding: 6px 10px;
+        font-size: .8rem;
+        border-radius: 8px;
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        flex: none;
+    }
+    .select-bar .btn-bulk-delete {
+        background: transparent;
+        border: 1px solid var(--danger);
+        color: var(--danger-text);
+    }
+    .select-bar .btn-bulk-delete:hover:not(:disabled) {
+        background: var(--danger-soft);
+        opacity: 1;
+    }
+    .select-bar .btn-bulk-delete:disabled {
+        opacity: .45;
+        cursor: not-allowed;
+    }
+    .select-bar .btn-cancel-select {
+        background: transparent;
+        border: 1px solid var(--border);
+        color: var(--text-muted);
+    }
+    .select-bar .btn-cancel-select:hover {
+        background: var(--surface-3);
+        opacity: 1;
+    }
     .chats-list { flex: 1; overflow-y: auto; padding: 6px; }
     .chat-item {
         padding: 10px;
@@ -510,9 +600,14 @@
 {% endblock %}
 {% block content %}
 <div class="chat-layout">
-    <aside class="sidebar">
+    <aside class="sidebar" id="sidebar">
         <div class="sidebar-header">
             <h3>Мои чаты</h3>
+            <button type="button" class="secondary icon-btn" id="selectModeBtn"
+                    title="Выделить несколько чатов" aria-label="Выделить несколько чатов"
+                    aria-pressed="false">
+                <span class="ico ico-select"></span>
+            </button>
         </div>
         {# Кнопка нового чата — как в DeepSeek: на всю ширину панели,
            иконка слева, текст по центру. Отдельной строкой под заголовком,
@@ -533,6 +628,9 @@
             <div class="chat-item {% if c.id == chat.id %}active{% endif %}"
                  data-id="{{ c.id }}"
                  data-title="{{ c.title }}">
+                <label class="pick" title="Выбрать чат">
+                    <input type="checkbox" value="{{ c.id }}">
+                </label>
                 <a class="link" href="/chat/{{ flow_id }}/{{ c.id }}">
                     <div class="title">{{ c.title }}</div>
                     <div class="date">{{ c.created_at | localtime }}</div>
@@ -547,6 +645,18 @@
                 </div>
             </div>
             {% endfor %}
+        </div>
+        {# Панель массовых действий. Скрыта в обычном режиме и появляется
+           вместе с чекбоксами: так «Удалить» не путается с одиночным
+           удалением строки. #}
+        <div class="select-bar" id="selectBar">
+            <span class="select-count" id="selectCount">Ничего не выбрано</span>
+            <button type="button" class="btn-bulk-delete" id="bulkDeleteBtn" disabled>
+                <span class="ico ico-trash"></span> Удалить
+            </button>
+            <button type="button" class="btn-cancel-select" id="cancelSelectBtn">
+                Отмена
+            </button>
         </div>
     </aside>
 
@@ -1268,6 +1378,125 @@ document.querySelectorAll('.chat-item').forEach(item => {
         }
     });
 });
+
+/* ---- Режим выделения нескольких чатов ----
+   Кнопка в шапке панели включает чекбоксы, снизу появляется «Удалить».
+   В этом режиме клик по строке не переходит в чат, а переключает выбор —
+   иначе список «уводит» пользователя вместо того, чтобы выделять. */
+const sidebar = document.getElementById('sidebar');
+const selectModeBtn = document.getElementById('selectModeBtn');
+const cancelSelectBtn = document.getElementById('cancelSelectBtn');
+const bulkDeleteBtn = document.getElementById('bulkDeleteBtn');
+const selectCount = document.getElementById('selectCount');
+
+function pickedIds() {
+    return Array.from(
+        sidebar.querySelectorAll('.chat-item .pick input:checked')
+    ).map(input => input.value);
+}
+
+function refreshSelectBar() {
+    const ids = pickedIds();
+    if (selectCount) {
+        // Пока ничего не выбрано, подпись пустая: «Ничего не выбрано»
+        // занимает всю строку и выталкивает кнопки за пределы панели.
+        selectCount.textContent = ids.length ? `Выбрано: ${ids.length}` : '';
+    }
+    if (bulkDeleteBtn) bulkDeleteBtn.disabled = ids.length === 0;
+}
+
+function setSelectMode(on) {
+    sidebar.classList.toggle('select-mode', on);
+    if (selectModeBtn) {
+        selectModeBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
+        selectModeBtn.title = on ? 'Выйти из режима выделения' : 'Выделить несколько чатов';
+    }
+    if (!on) {
+        sidebar.querySelectorAll('.chat-item .pick input').forEach(input => {
+            input.checked = false;
+        });
+        sidebar.querySelectorAll('.chat-item.picked').forEach(item => {
+            item.classList.remove('picked');
+        });
+    }
+    refreshSelectBar();
+}
+
+if (selectModeBtn) {
+    selectModeBtn.addEventListener('click', () => {
+        setSelectMode(!sidebar.classList.contains('select-mode'));
+    });
+}
+
+if (cancelSelectBtn) {
+    cancelSelectBtn.addEventListener('click', () => setSelectMode(false));
+}
+
+// Клик по строке в режиме выделения: переключаем выбор, а не переходим.
+sidebar.querySelectorAll('.chat-item').forEach(item => {
+    const input = item.querySelector('.pick input');
+    if (!input) return;
+
+    item.addEventListener('click', (e) => {
+        if (!sidebar.classList.contains('select-mode')) return;
+        // Клик по чекбоксу или его label обработает сам браузер; если
+        // переключать ещё и здесь, выбор сработает дважды и «не отзовётся».
+        if (e.target.closest('.pick')) return;
+        e.preventDefault();
+        e.stopPropagation();
+        input.checked = !input.checked;
+        item.classList.toggle('picked', input.checked);
+        refreshSelectBar();
+    }, true);
+
+    input.addEventListener('change', () => {
+        item.classList.toggle('picked', input.checked);
+        refreshSelectBar();
+    });
+});
+
+if (bulkDeleteBtn) {
+    bulkDeleteBtn.addEventListener('click', async () => {
+        const ids = pickedIds();
+        if (!ids.length) return;
+
+        const label = ids.length === 1 ? 'этот чат' : `эти чаты (${ids.length})`;
+        if (!confirm(`Удалить ${label}? Действие нельзя отменить.`)) return;
+
+        bulkDeleteBtn.disabled = true;
+        try {
+            const res = await fetch(`/chat/${flowId}/delete-selected`, {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({chat_ids: ids}),
+            });
+            if (!res.ok) throw new Error('HTTP ' + res.status);
+            const data = await res.json();
+
+            // Если среди удалённых был открытый чат — уходим на список,
+            // иначе остаёмся и просто убираем строки из панели.
+            if (ids.includes(chatId)) {
+                window.location.href = `/chat/${flowId}`;
+                return;
+            }
+            ids.forEach(id => {
+                const item = sidebar.querySelector(`.chat-item[data-id="${id}"]`);
+                if (item) item.remove();
+            });
+            setSelectMode(false);
+            if (data.skipped) {
+                alert(`Удалено: ${data.deleted}. Пропущено: ${data.skipped}.`);
+            }
+        } catch (err) {
+            alert('Не удалось удалить: ' + err.message);
+            bulkDeleteBtn.disabled = false;
+        }
+    });
+}
+
+/* Пересчёт сразу после инициализации: если сервер отрендерил отмеченные
+   чекбоксы, подпись и состояние кнопки должны соответствовать разметке. */
+refreshSelectBar();
 
 /* ---------- Инлайн-редактирование названия ---------- */
 
