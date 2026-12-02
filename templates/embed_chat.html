@@ -14,7 +14,10 @@
             } catch (e) {}
         })();
     </script>
+    <link rel="stylesheet" href="/static/vendor/npm/katex/katex.min.css">
     <script src="/static/vendor/npm/marked/marked.min.js"></script>
+    <script src="/static/vendor/npm/katex/katex.min.js"></script>
+    <script src="/static/js/markdown-math.js"></script>
     <style>
         :root {
             --bg: #ffffff;
@@ -82,6 +85,12 @@
         .msg pre { background: var(--code-bg); color: var(--code-text); padding: 8px; border-radius: 6px; overflow-x: auto; font-size: .85em; }
         .msg code { background: var(--inline-code-bg); padding: 1px 4px; border-radius: 4px; font-size: .9em; }
         .msg pre code { background: transparent; padding: 0; }
+        /* Формулы (KaTeX): см. комментарий в chat.html. */
+        .msg .katex { font-size: 1.05em; }
+        .msg .katex-display { margin: 0; }
+        .msg .math-block { display: block; margin: .5em 0; overflow-x: auto; overflow-y: hidden; }
+        .msg sup, .msg sub { line-height: 0; }
+        .msg code.math-raw { white-space: pre-wrap; }
         .thinking {
             background: var(--warning-soft); border-left: 3px solid var(--warning-border);
             padding: 8px 12px; margin-bottom: 8px; font-size: .85rem;
@@ -190,7 +199,7 @@ input.addEventListener('keydown', (e) => {
     }
 });
 
-function renderMd(el, raw) { el.innerHTML = raw ? marked.parse(raw) : ''; }
+function renderMd(el, raw) { el.innerHTML = raw ? mdToHtml(raw) : ''; }
 document.querySelectorAll('.msg .content').forEach(el => renderMd(el, el.dataset.raw || ''));
 document.querySelectorAll('.msg .tb').forEach(el => renderMd(el, el.dataset.raw || ''));
 
@@ -302,7 +311,7 @@ form.addEventListener('submit', async (e) => {
     };
     const appendTo = (el, chunk) => {
         el.dataset.raw = (el.dataset.raw || '') + chunk;
-        el.innerHTML = marked.parse(el.dataset.raw);
+        el.innerHTML = mdToHtml(el.dataset.raw);
     };
     const showThinkingBlock = () => {
         if (!thinkingEl.parentNode) botDiv.insertBefore(thinkingEl, botDiv.firstChild);
@@ -336,12 +345,12 @@ form.addEventListener('submit', async (e) => {
                 dropLoading();
                 const el = ensureContent();
                 el.dataset.raw = d.text;
-                el.innerHTML = marked.parse(d.text);
+                el.innerHTML = mdToHtml(d.text);
             } else if (ev === 'done') {
                 const th = (d.thinking || '').trim();
                 if (th) {
                     thinkingBody.dataset.raw = th;
-                    thinkingBody.innerHTML = marked.parse(th);
+                    thinkingBody.innerHTML = mdToHtml(th);
                     showThinkingBlock();
                 } else {
                     thinkingEl.remove();
@@ -349,7 +358,7 @@ form.addEventListener('submit', async (e) => {
                 dropLoading();
                 const el = ensureContent();
                 el.dataset.raw = d.text || '';
-                el.innerHTML = marked.parse(d.text || '');
+                el.innerHTML = mdToHtml(d.text || '');
             } else if (ev === 'error') {
                 botDiv.innerHTML = '<span style="color:var(--danger-text);">Ошибка: ' + (d.error || 'flow') + '</span>';
             }
@@ -387,12 +396,12 @@ async function sendFallback(text) {
         if (data.thinking) {
             const t = document.createElement('div');
             t.className = 'thinking' + (showThinking ? ' visible' : '');
-            t.innerHTML = '<b>Мышление:</b><br>' + marked.parse(data.thinking);
+            t.innerHTML = '<b>Мышление:</b><br>' + mdToHtml(data.thinking);
             botDiv.appendChild(t);
         }
         const c = document.createElement('div');
         c.className = 'content';
-        c.innerHTML = marked.parse(data.text || '');
+        c.innerHTML = mdToHtml(data.text || '');
         botDiv.appendChild(c);
     } catch (err) {
         botDiv.innerHTML = '<span style="color:var(--danger-text);">Ошибка: ' + err.message + '</span>';

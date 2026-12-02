@@ -1,7 +1,10 @@
 {% extends "base.html" %}
 {% block title %}{{ name }}{% endblock %}
 {% block head %}
+<link rel="stylesheet" href="/static/vendor/npm/katex/katex.min.css">
 <script src="/static/vendor/npm/marked/marked.min.js"></script>
+<script src="/static/vendor/npm/katex/katex.min.js"></script>
+<script src="/static/js/markdown-math.js"></script>
 <style>
     /* Растягиваем <main> на всю ширину и убираем боковые отступы */
     main {
@@ -315,6 +318,22 @@
         font-size: .9em;
     }
     .msg pre code { background: transparent; padding: 0; }
+
+    /* ---------- Формулы (KaTeX) ----------
+       Размер чуть больше текста, иначе дробь с индексами выглядит мелкой
+       рядом с кириллицей. Длинную формулу прокручиваем по горизонтали,
+       чтобы она не растягивала пузырь сообщения. */
+    .msg .katex { font-size: 1.05em; }
+    .msg .katex-display { margin: 0; }
+    .msg .math-block {
+        display: block;
+        margin: .5em 0;
+        overflow-x: auto;
+        overflow-y: hidden;
+    }
+    /* Надстрочные/подстрочные не должны разъезжать межстрочный интервал. */
+    .msg sup, .msg sub { line-height: 0; }
+    .msg code.math-raw { white-space: pre-wrap; }
 
     /* ---------- Кнопки у сообщений: копировать / править ----------
        Сделаны по образцу DeepSeek: сами кнопки не видны, пока курсор не
@@ -818,7 +837,7 @@ input.addEventListener('keydown', (e) => {
 
 /* ---------- Рендер уже сохранённой истории ---------- */
 function renderMarkdownInto(el, raw) {
-    el.innerHTML = raw ? marked.parse(raw) : '';
+    el.innerHTML = raw ? mdToHtml(raw) : '';
     enhanceImages(el);
 }
 
@@ -1282,7 +1301,7 @@ async function generateInto(botDiv, url, payload, retryText) {
     };
     const appendTo = (el, chunk) => {
         el.dataset.raw = (el.dataset.raw || '') + chunk;
-        el.innerHTML = marked.parse(el.dataset.raw);
+        el.innerHTML = mdToHtml(el.dataset.raw);
     };
     const showThinkingBlock = () => {
         if (!thinkingEl.parentNode) botDiv.insertBefore(thinkingEl, botDiv.firstChild);
@@ -1315,14 +1334,14 @@ async function generateInto(botDiv, url, payload, retryText) {
                 dropLoading();
                 const el = ensureContent();
                 el.dataset.raw = d.text;
-                el.innerHTML = marked.parse(d.text);
+                el.innerHTML = mdToHtml(d.text);
             } else if (ev === 'error') {
                 renderBotError(botDiv, d.error || 'Ошибка flow. Попробуйте ещё раз.', retryText);
             } else if (ev === 'done') {
                 const th = (d.thinking || '').trim();
                 if (th) {
                     thinkingBody.dataset.raw = th;
-                    thinkingBody.innerHTML = marked.parse(th);
+                    thinkingBody.innerHTML = mdToHtml(th);
                     showThinkingBlock();
                 } else {
                     thinkingEl.remove();
@@ -1330,7 +1349,7 @@ async function generateInto(botDiv, url, payload, retryText) {
                 dropLoading();
                 const el = ensureContent();
                 el.dataset.raw = d.text || '';
-                el.innerHTML = marked.parse(d.text || '');
+                el.innerHTML = mdToHtml(d.text || '');
                 enhanceImages(el);
                 updateActiveChatTitle(d.title);
                 attachMessageActions(botDiv);
@@ -1367,13 +1386,13 @@ async function submitChatMessageFallback(text) {
         if (data.thinking) {
             const t = document.createElement('div');
             t.className = 'thinking' + (showThinking ? '' : ' hidden');
-            t.innerHTML = '<strong><span class="ico ico-brain"></span> Мышление модели:</strong><br>' + marked.parse(data.thinking);
+            t.innerHTML = '<strong><span class="ico ico-brain"></span> Мышление модели:</strong><br>' + mdToHtml(data.thinking);
             botDiv.appendChild(t);
         }
         const content = document.createElement('div');
         content.className = 'content';
         content.dataset.raw = data.text || '';
-        content.innerHTML = marked.parse(data.text || '');
+        content.innerHTML = mdToHtml(data.text || '');
         botDiv.appendChild(content);
         enhanceImages(content);
         attachMessageActions(botDiv);
@@ -1886,7 +1905,7 @@ function watchJob(jobId, botDiv, status) {
                 botDiv.innerHTML = '';
                 const content = document.createElement('div');
                 content.className = 'content';
-                content.innerHTML = marked.parse(job.result || 'Файлы обработаны.');
+                content.innerHTML = mdToHtml(job.result || 'Файлы обработаны.');
                 botDiv.appendChild(content);
             } else {
                 renderBotError(botDiv, 'Ошибка обработки: ' + (job.error || job.status), null);
