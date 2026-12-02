@@ -348,5 +348,74 @@ class BulkSelectTests(unittest.TestCase):
         self.assertIn("confirm(", self._handler())
 
 
+@unittest.skipUnless(CHAT.is_file(), "шаблон недоступен")
+class SendButtonTests(unittest.TestCase):
+    """Основная кнопка отправки — круглая со стрелкой, без текста."""
+
+    def setUp(self):
+        self.html = render_chat()
+        start = self.html.find('id="sendBtn"')
+        self.assertTrue(start > 0, "нет кнопки отправки")
+        self.button = self.html[self.html.rfind("<button", 0, start):start + 200]
+
+    def test_button_is_icon_only(self):
+        self.assertIn("ico-arrow-up", self.button)
+        self.assertNotIn(">Отправить<", self.button)
+
+    def test_button_keeps_accessible_name(self):
+        # Иконка без подписи не читается скринридером.
+        self.assertIn('aria-label="Отправить"', self.button)
+        self.assertIn('title="Отправить"', self.button)
+
+    def test_button_is_round(self):
+        css = self.html.split(".input-row .send-btn {", 1)[1].split("}", 1)[0]
+        self.assertIn("border-radius: 50%", css)
+        self.assertIn("width: 42px", css)
+        self.assertIn("height: 42px", css)
+
+    def test_idle_state_is_styled(self):
+        self.assertIn(".input-row .send-btn.is-idle", self.html)
+
+    def test_icon_is_registered(self):
+        base = (ROOT / "templates" / "base.html").read_text(encoding="utf-8")
+        self.assertIn("ico-arrow-up", base)
+
+    def test_idle_state_uses_dom_not_later_variable(self):
+        # `selectedFiles` объявлена ниже через `let`: обращение к ней отсюда
+        # даёт ReferenceError (TDZ), и вся инициализация ниже не выполняется.
+        body = self.html.split("function refreshSendBtn", 1)[1]
+        body = body.split("\n}", 1)[0]
+        self.assertNotIn("selectedFiles", body)
+        self.assertIn(".file-chip", body)
+
+    def test_idle_state_refreshed_after_send(self):
+        body = self.html.split("async function submitChatMessage", 1)[1]
+        body = body.split("async function", 1)[0]
+        self.assertIn("refreshSendBtn()", body)
+
+    def test_button_grows_with_textarea(self):
+        body = self.html.split("function autosize", 1)[1]
+        body = body.split("\n}", 1)[0]
+        self.assertIn("sendBtn.style.height", body)
+
+
+@unittest.skipUnless(CHAT.is_file(), "шаблон недоступен")
+class RegenerateButtonTests(unittest.TestCase):
+    """Кнопка в редакторе вопроса называется «Отправить»."""
+
+    def setUp(self):
+        self.html = render_chat()
+
+    def test_old_long_label_is_gone(self):
+        self.assertNotIn("Сохранить и сгенерировать заново", self.html)
+
+    def test_new_label_is_send(self):
+        self.assertIn("save.textContent = 'Отправить'", self.html)
+
+    def test_regenerate_request_is_unchanged(self):
+        # Переименование не должно менять поведение: тот же эндпоинт.
+        self.assertIn("regenerate-stream", self.html)
+
+
 if __name__ == "__main__":
     unittest.main()

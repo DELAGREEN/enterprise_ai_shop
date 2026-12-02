@@ -525,6 +525,31 @@
         align-self: flex-end;
         height: 42px;
     }
+
+    /* ---------- Кнопка отправки ----------
+       Круглая, со стрелкой вверх — как в DeepSeek. Текст в ней не нужен:
+       подсказка в title и aria-label, а на узком экране слово «Отправить»
+       отнимало место у поля ввода. */
+    .input-row .send-btn {
+        width: 42px;
+        height: 42px;
+        padding: 0;
+        flex: none;
+        border-radius: 50%;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 1.15rem;
+        transition: background-color .15s, opacity .15s;
+    }
+    .input-row .send-btn .ico { font-size: 1.15rem; }
+    /* Пустой ввод: кнопка бледная, но остаётся на месте — иначе поле
+       ввода прыгает по ширине при каждом стирании текста. */
+    .input-row .send-btn.is-idle {
+        opacity: .45;
+        cursor: default;
+    }
+    .input-row .send-btn.is-idle:hover { opacity: .45; }
     .file-chips {
     display: flex; flex-wrap: wrap; gap: 6px;
     padding: 0 12px 8px;
@@ -722,7 +747,10 @@
             {% endif %}
             <textarea id="msgInput" rows="1"
                     placeholder="Напишите сообщение... (Enter — отправить, Shift+Enter — новая строка)"></textarea>
-            <button type="submit">Отправить</button>
+            <button type="submit" class="send-btn" id="sendBtn"
+                    title="Отправить" aria-label="Отправить">
+                <span class="ico ico-arrow-up"></span>
+            </button>
         </form>
         {% if supports_files %}
         <div class="attach-hint" id="fileHint">
@@ -742,6 +770,7 @@ const chatId = {{ chat.id|tojson }};
 const messagesEl = document.getElementById('messages');
 const form = document.getElementById('chatForm');
 const input = document.getElementById('msgInput');
+const sendBtn = document.getElementById('sendBtn');
 const deepthinkBtn = document.getElementById('deepthinkBtn');
 const searchBtn = document.getElementById('searchBtn');
 
@@ -755,10 +784,30 @@ function autosize() {
     const newH = Math.min(input.scrollHeight, MAX_H);
     input.style.height = newH + 'px';
     input.style.overflowY = input.scrollHeight > MAX_H ? 'auto' : 'hidden';
+    // Кнопка отправки стоит по низу поля: при выросшей textarea её надо
+    // сдвинуть, иначе она «висит» на уровне первой строки.
+    if (sendBtn) sendBtn.style.height = newH + 'px';
 }
 
 input.addEventListener('input', autosize);
 autosize();
+
+/* Кнопка отправки бледная, пока нечего отправлять. Состояние не блокирует
+   сабмит (файл можно приложить без текста), только подсказывает глазу.
+
+   Приложенные файлы считаем по чипам в DOM, а не по переменной
+   `selectedFiles`: она объявлена ниже через `let`, и обращение к ней
+   отсюда падает с ReferenceError (TDZ). Чипы — это и есть то, что видит
+   пользователь. */
+function refreshSendBtn() {
+    if (!sendBtn) return;
+    const hasText = Boolean(input.value.trim());
+    const chips = document.querySelectorAll('#fileChips .file-chip').length;
+    sendBtn.classList.toggle('is-idle', !hasText && chips === 0);
+}
+
+input.addEventListener('input', refreshSendBtn);
+refreshSendBtn();
 
 /* Отправка по Enter, перенос строки по Shift+Enter */
 input.addEventListener('keydown', (e) => {
@@ -900,7 +949,7 @@ function openMessageEditor(msgDiv, content) {
 
     const save = document.createElement('button');
     save.type = 'submit';
-    save.textContent = 'Сохранить и сгенерировать заново';
+    save.textContent = 'Отправить';
 
     const cancel = document.createElement('button');
     cancel.type = 'button';
@@ -1194,6 +1243,7 @@ async function submitChatMessage(text) {
     appendUserMessage(text);
     input.value = '';
     autosize();
+    refreshSendBtn();
 
     const botDiv = renderLoadingBotBubble();
     const ok = await generateInto(
@@ -1689,6 +1739,8 @@ function renderFileChips() {
     fileChipsEl.innerHTML = '';
     if (!selectedFiles.length) {
         fileChipsEl.style.display = 'none';
+        // Файлы убрали — кнопка снова бледная, если и текста нет.
+        refreshSendBtn();
         return;
     }
     fileChipsEl.style.display = 'flex';
@@ -1714,6 +1766,8 @@ function renderFileChips() {
         chip.appendChild(remove);
         fileChipsEl.appendChild(chip);
     });
+    // Файл приложен — кнопку можно отправить даже без текста.
+    refreshSendBtn();
 }
 
 function formatSize(bytes) {
