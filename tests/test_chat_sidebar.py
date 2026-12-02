@@ -113,5 +113,83 @@ class SidebarRecoveryTests(unittest.TestCase):
         self.assertIn("localStorage.setItem(SIDEBAR_KEY", self.html)
 
 
+@unittest.skipUnless(CHAT.is_file(), "шаблон недоступен")
+class NavPillTests(unittest.TestCase):
+    """Три кнопки управления собраны в одну капсулу, как в DeepSeek."""
+
+    def setUp(self):
+        self.html = render_chat()
+        start = self.html.find('class="nav-pill"')
+        self.assertTrue(start > 0, "нет группы .nav-pill")
+        # Тело группы: до закрытия .header-left.
+        self.pill = self.html[start:self.html.find("</div>", self.html.find(
+            'id="newChatForm"', start))]
+
+    def test_group_contains_three_buttons(self):
+        self.assertIn('id="sidebarToggle"', self.pill)
+        self.assertIn('id="searchBtn"', self.pill)
+        self.assertIn('id="newChatBtn"', self.pill)
+
+    def test_buttons_are_icon_only(self):
+        # Текст в кнопке разрывает «таблетку» — остаются только иконки.
+        for icon in ("ico-panel", "ico-search", "ico-message-plus"):
+            self.assertIn(icon, self.pill)
+        self.assertNotIn("> Поиск<", self.pill)
+
+    def test_new_chat_button_is_a_submit_form(self):
+        self.assertIn('id="newChatForm"', self.pill)
+        self.assertIn('method="post"', self.pill)
+        self.assertIn('action="/chat/flow-1/new"', self.pill)
+        self.assertIn('type="submit"', self.pill)
+
+    def test_group_has_separator(self):
+        self.assertIn('class="pill-sep"', self.pill)
+
+    def test_pill_is_styled_as_capsule(self):
+        self.assertIn(".nav-pill {", self.html)
+        css = self.html.split(".nav-pill {", 1)[1].split("}", 1)[0]
+        self.assertIn("border-radius: 999px", css)
+
+    def test_icons_are_registered(self):
+        base = (ROOT / "templates" / "base.html").read_text(encoding="utf-8")
+        self.assertIn("ico-panel", base)
+        self.assertIn("ico-message-plus", base)
+
+
+@unittest.skipUnless(CHAT.is_file(), "шаблон недоступен")
+class NewChatFlowTests(unittest.TestCase):
+    """Кнопка создаёт чат и сразу переходит в него."""
+
+    def setUp(self):
+        self.html = render_chat()
+
+    def test_form_submit_is_intercepted(self):
+        self.assertIn("newChatForm.addEventListener('submit'", self.html)
+        self.assertIn("createChatAndGo", self.html)
+
+    def test_creates_via_post(self):
+        body = self.html.split("async function createChatAndGo", 1)[1]
+        body = body.split("\n}", 1)[0]
+        self.assertIn("method: 'POST'", body)
+        self.assertIn("newChatForm.action", body)
+
+    def test_navigates_to_created_chat(self):
+        body = self.html.split("async function createChatAndGo", 1)[1]
+        body = body.split("\n}", 1)[0]
+        self.assertIn("window.location.assign", body)
+        self.assertIn("response.url", body)
+
+    def test_falls_back_to_plain_submit(self):
+        # Без JS и при сбое fetch кнопка обязана работать.
+        body = self.html.split("async function createChatAndGo", 1)[1]
+        body = body.split("\n}", 1)[0]
+        self.assertIn("newChatForm.submit()", body)
+
+    def test_button_is_disabled_while_creating(self):
+        body = self.html.split("async function createChatAndGo", 1)[1]
+        body = body.split("\n}", 1)[0]
+        self.assertIn("newChatBtn.disabled = true", body)
+
+
 if __name__ == "__main__":
     unittest.main()
