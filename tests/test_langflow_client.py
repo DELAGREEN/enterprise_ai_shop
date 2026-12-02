@@ -581,5 +581,58 @@ class SessionPurgeClientTests(unittest.TestCase):
         self.assertEqual(FakeAsyncClient.calls, [])
 
 
+class MediaTweaksTests(unittest.TestCase):
+    """Адрес приёмника картинок доезжает до парсера через tweaks.
+
+    Парсер живёт в Langflow и не имеет доступа к БД приложения, поэтому
+    схемы отправляет HTTP-запросом. Адрес и токен нельзя держать во flow:
+    правка в интерфейсе Langflow не попадает в git.
+    """
+
+    FLOW = {
+        "data": {
+            "nodes": [
+                {
+                    "id": "CustomComponent-gost",
+                    "data": {"node": {"template": {
+                        "media_url": {"value": ""},
+                        "media_token": {"value": ""},
+                        "max_tokens": {"value": 1000},
+                    }}},
+                },
+                {
+                    "id": "ChatOutput-1",
+                    "data": {"node": {"template": {"text": {"value": ""}}}},
+                },
+            ]
+        }
+    }
+
+    def test_sets_url_and_token_on_matching_node(self):
+        from langflow_client import build_media_tweaks
+
+        tweaks = build_media_tweaks(self.FLOW, "http://app:5001/internal/media", "tok")
+
+        self.assertEqual(
+            tweaks,
+            {"CustomComponent-gost": {
+                "media_url": "http://app:5001/internal/media",
+                "media_token": "tok",
+            }},
+        )
+
+    def test_empty_url_disables_the_feature(self):
+        from langflow_client import build_media_tweaks
+
+        self.assertEqual(build_media_tweaks(self.FLOW, "", "tok"), {})
+
+    def test_flow_without_media_fields_is_skipped(self):
+        from langflow_client import build_media_tweaks
+
+        flow = {"data": {"nodes": [{"id": "X", "data": {"node": {"template": {}}}}]}}
+
+        self.assertEqual(build_media_tweaks(flow, "http://app/internal/media", "t"), {})
+
+
 if __name__ == "__main__":
     unittest.main()

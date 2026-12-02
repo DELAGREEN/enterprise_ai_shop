@@ -95,6 +95,36 @@ def build_file_tweaks(flow: dict, file_paths: list[str]) -> dict:
     return tweaks
 
 
+def build_media_tweaks(flow: dict, media_url: str, token: str) -> dict:
+    """Прокидывает адрес приёмника картинок в компоненты парсера.
+
+    Парсер ГОСТа живёт внутри Langflow и не имеет доступа к базе приложения,
+    поэтому найденные в документе схемы он отправляет HTTP-запросом. Адрес и
+    токен передаём через tweaks — так же, как прогресс ингеста: иначе их
+    пришлось бы держать в самом flow, а правка в интерфейсе Langflow не
+    попадает в git и теряется при пересборке кубика.
+
+    Подставляем только в те узлы, где поля реально есть: flow со старой
+    версией парсера не сломается.
+    """
+    if not media_url:
+        return {}
+    values = {"media_url": media_url, "media_token": token}
+    nodes = ((flow or {}).get("data") or {}).get("nodes") or []
+    tweaks: dict[str, dict] = {}
+
+    for node in nodes:
+        node_id = node.get("id")
+        template = ((node.get("data") or {}).get("node") or {}).get("template") or {}
+        if not node_id or not isinstance(template, dict):
+            continue
+        matched = {name: value for name, value in values.items() if name in template}
+        if matched:
+            tweaks[node_id] = matched
+
+    return tweaks
+
+
 def build_progress_tweaks(
     flow: dict, job_id: str, progress_url: str, token: str
 ) -> dict:
@@ -536,6 +566,7 @@ class LangflowClient:
         inputs: dict,
         session_id: str | None = None,
         progress: dict | None = None,
+        media: dict | None = None,
     ) -> dict:
         """Ставит flow в очередь Langflow (``mode=background``).
 
@@ -562,7 +593,7 @@ class LangflowClient:
         # поэтому запрашиваем один раз.
         flow: dict | None = None
         tweaks: dict = {}
-        if file_paths or progress:
+        if file_paths or progress or media:
             try:
                 flow = await self.get_flow(flow_id)
             except httpx.HTTPError as e:
@@ -598,6 +629,23 @@ class LangflowClient:
                 logger.warning(
                     "Во flow %s нет полей job_id/progress_url — прогресс "
                     "не будет отправляться. Обновите компонент парсера.",
+                    flow_id,
+                )
+
+        if media and flow:
+            media_tweaks = build_media_tweaks(flow, media["url"], media["token"])
+            if media_tweaks:
+                for node_id, values in media_tweaks.items():
+                    tweaks.setdefault(node_id, {}).update(values)
+                logger.info(
+                    "Картинки из документов будут сохраняться через %s (%d компонент(ов))",
+                    media["url"],
+                    len(media_tweaks),
+                )
+            else:
+                logger.info(
+                    "Во flow %s нет полей media_url/media_token — картинки "
+                    "из документов сохраняться не будут",
                     flow_id,
                 )
 

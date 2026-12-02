@@ -156,6 +156,35 @@ class LLMRequestLog(Base):
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)
 
 
+class MediaObject(Base):
+    """Картинка из документа (схема, чертёж, график ГОСТа).
+
+    Лежит в PostgreSQL, а не в Qdrant: Qdrant хранит векторы и payload, а
+    бинарные данные в payload раздувают коллекцию и не отдаются по HTTP.
+    В payload чанка уходит только ``image_url`` вида ``/media/<sha>``.
+
+    Ключ — sha256 содержимого. Повторный ингест того же документа находит
+    ту же картинку и не создаёт вторую запись: ``INSERT ... ON CONFLICT
+    DO NOTHING``. Это же даёт дедупликацию между разными редакциями ГОСТа,
+    если схема не менялась.
+    """
+
+    __tablename__ = "media_objects"
+
+    sha = Column(String(64), primary_key=True)      # sha256(bytes)
+    mime = Column(String(100), nullable=False)
+    size = Column(Integer, nullable=False, default=0)
+    # Размеры в пикселях: интерфейсу нужно знать, стоит ли показывать
+    # кнопку «Развернуть». Могут быть NULL для SVG и битых файлов.
+    width = Column(Integer, nullable=True)
+    height = Column(Integer, nullable=True)
+    caption = Column(Text, nullable=True)           # подпись из документа
+    filename = Column(String, nullable=True)        # откуда пришла картинка
+    page = Column(Integer, nullable=True)           # страница в документе
+    data = Column(LargeBinary, nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)
+
+
 class AgentFavorite(Base):
     __tablename__ = "agent_favorites"
 

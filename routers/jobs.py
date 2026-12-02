@@ -475,9 +475,17 @@ async def upload_and_run(
         "token": config.PROGRESS_TOKEN,
     }
 
+    # Приёмник картинок из документов. Парсер внутри Langflow не имеет
+    # доступа к БД приложения, поэтому схемы и чертежи он отправляет сюда,
+    # а в payload чанка попадает только ссылка /media/<sha>.
+    media = {
+        "url": f"{config.PROGRESS_BASE_URL}/internal/media",
+        "token": config.PROGRESS_TOKEN,
+    }
+
     # 4. Запускаем в фоне
     resp = await client.run_flow_background(
-        flow_id, inputs, session_id=session_id, progress=progress
+        flow_id, inputs, session_id=session_id, progress=progress, media=media
     )
 
     if resp.get("error"):
