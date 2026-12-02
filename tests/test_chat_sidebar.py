@@ -162,33 +162,80 @@ class NewChatFlowTests(unittest.TestCase):
 
     def setUp(self):
         self.html = render_chat()
+        self.body = self.html.split("async function createChatAndGo", 1)[1]
+        self.body = self.body.split("\n}", 1)[0]
 
-    def test_form_submit_is_intercepted(self):
-        self.assertIn("newChatForm.addEventListener('submit'", self.html)
-        self.assertIn("createChatAndGo", self.html)
+    def test_both_buttons_share_one_handler(self):
+        # Кнопок две — в панели и в капсуле шапки. Обработчик вешается на
+        # класс, иначе одна из них останется без перехода.
+        self.assertIn("querySelectorAll('form.new-chat-form')", self.html)
+        self.assertIn("addEventListener('submit'", self.html)
+
+    def test_both_forms_carry_the_class(self):
+        self.assertEqual(self.html.count('class="new-chat-form'), 1)
+        self.assertIn("pill-form new-chat-form", self.html)
+        self.assertIn("sidebar-new-chat", self.html)
 
     def test_creates_via_post(self):
-        body = self.html.split("async function createChatAndGo", 1)[1]
-        body = body.split("\n}", 1)[0]
-        self.assertIn("method: 'POST'", body)
-        self.assertIn("newChatForm.action", body)
+        self.assertIn("method: 'POST'", self.body)
+        self.assertIn("form.action", self.body)
 
     def test_navigates_to_created_chat(self):
-        body = self.html.split("async function createChatAndGo", 1)[1]
-        body = body.split("\n}", 1)[0]
-        self.assertIn("window.location.assign", body)
-        self.assertIn("response.url", body)
+        self.assertIn("window.location.assign", self.body)
+        self.assertIn("response.url", self.body)
 
     def test_falls_back_to_plain_submit(self):
         # Без JS и при сбое fetch кнопка обязана работать.
-        body = self.html.split("async function createChatAndGo", 1)[1]
-        body = body.split("\n}", 1)[0]
-        self.assertIn("newChatForm.submit()", body)
+        self.assertIn("form.submit()", self.body)
 
     def test_button_is_disabled_while_creating(self):
-        body = self.html.split("async function createChatAndGo", 1)[1]
-        body = body.split("\n}", 1)[0]
-        self.assertIn("newChatBtn.disabled = true", body)
+        self.assertIn("button.disabled = true", self.body)
+
+
+@unittest.skipUnless(CHAT.is_file(), "шаблон недоступен")
+class SidebarNewChatTests(unittest.TestCase):
+    """Кнопка в панели — «таблетка» на всю ширину, как в DeepSeek."""
+
+    def setUp(self):
+        self.html = render_chat()
+        anchor = self.html.find('class="new-chat-form sidebar-new-chat"')
+        self.assertTrue(anchor > 0, "нет кнопки нового чата в панели")
+        # Режем от начала тега <form>, иначе method/action остаются за кадром.
+        start = self.html.rfind("<form", 0, anchor)
+        self.form = self.html[start:self.html.find("</form>", anchor)]
+
+    def test_button_has_icon_and_text(self):
+        self.assertIn("ico-message-plus", self.form)
+        self.assertIn("Новый чат", self.form)
+
+    def test_button_is_a_submit_in_post_form(self):
+        self.assertIn('method="post"', self.form)
+        self.assertIn('action="/chat/flow-1/new"', self.form)
+        self.assertIn('type="submit"', self.form)
+
+    def test_button_spans_the_panel(self):
+        css = self.html.split(".new-chat-btn {", 1)[1].split("}", 1)[0]
+        self.assertIn("width: 100%", css)
+        self.assertIn("border-radius: 999px", css)
+
+    def test_button_is_not_primary_blue(self):
+        # Базовый `button` заливает синим; в панели нужна спокойная рамка.
+        css = self.html.split(".new-chat-btn {", 1)[1].split("}", 1)[0]
+        self.assertIn("background: var(--surface)", css)
+        self.assertNotIn("var(--primary)", css)
+
+    def test_button_sits_outside_header(self):
+        # В одну строку с «Мои чаты» кнопка не влезает и ломает выравнивание.
+        header = self.html.split('class="sidebar-header"', 1)[1]
+        header = header.split("</div>", 1)[0]
+        self.assertNotIn("new-chat-form", header)
+
+    def test_panel_button_hides_with_sidebar(self):
+        # Кнопка живёт внутри панели, значит скрывается вместе с ней —
+        # это и просили: кнопка «на скрываемой боковой панели».
+        sidebar = self.html.split('<aside class="sidebar">', 1)[1]
+        sidebar = sidebar.split("</aside>", 1)[0]
+        self.assertIn("sidebar-new-chat", sidebar)
 
 
 if __name__ == "__main__":
