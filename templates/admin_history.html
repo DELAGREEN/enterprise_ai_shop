@@ -2,6 +2,14 @@
 {% block admin_title %}История чатов{% endblock %}
 {% block admin_header %}История чатов пользователей{% endblock %}
 
+{% block head %}
+{{ super() }}
+<link rel="stylesheet" href="/static/vendor/npm/katex/katex.min.css">
+<script src="/static/vendor/npm/marked/marked.min.js"></script>
+<script src="/static/vendor/npm/katex/katex.min.js"></script>
+<script src="/static/js/markdown-math.js"></script>
+{% endblock %}
+
 {% block admin_content %}
 <style>
     .history-toolbar {
@@ -34,6 +42,49 @@
         font-weight: 600;
         text-transform: lowercase;
     }
+
+    /* ---------- Разметка сообщений ----------
+       Вопросы и ответы хранятся как markdown (модель отвечает списками,
+       таблицами и формулами), поэтому показываем их разобранными, а не
+       сырым текстом. До отрисовки в блоке лежит исходник — если скрипт
+       не загрузился, читать всё равно можно.
+       Содержимое чужое (вопрос пишет любой пользователь), поэтому
+       рендерим через mdToHtmlSafe: HTML вычищается allowlist'ом. */
+    .log-md { white-space: normal; word-wrap: break-word; }
+    .log-md:not(.md-ready) { white-space: pre-wrap; }
+    .log-md > :first-child { margin-top: 0; }
+    .log-md > :last-child { margin-bottom: 0; }
+    .log-md p { margin: .45em 0; }
+    .log-md ul, .log-md ol { margin: .45em 0; padding-left: 1.5em; }
+    .log-md li { margin: .2em 0; }
+    .log-md h1, .log-md h2, .log-md h3, .log-md h4 { margin: .6em 0 .3em; font-size: 1rem; }
+    .log-md blockquote {
+        margin: .45em 0; padding-left: 10px;
+        border-left: 3px solid var(--border-strong); color: var(--text-muted);
+    }
+    .log-md pre {
+        background: var(--code-bg); color: var(--code-text);
+        padding: 8px 10px; border-radius: 6px; overflow-x: auto;
+        white-space: pre; margin: .5em 0;
+    }
+    .log-md code {
+        background: var(--inline-code-bg); padding: 1px 4px;
+        border-radius: 4px; font-size: .9em;
+    }
+    .log-md pre code { background: transparent; padding: 0; }
+    .log-md table { border-collapse: collapse; margin: .5em 0; font-size: .9em; }
+    .log-md th, .log-md td {
+        border: 1px solid var(--border); padding: 4px 8px; text-align: left;
+    }
+    .log-md th { background: var(--surface-2); }
+    .log-md img { max-width: 100%; height: auto; border-radius: 6px; }
+    .log-md hr { border: none; border-top: 1px solid var(--border); margin: .6em 0; }
+    /* Формулы — как в чате: чуть крупнее текста, длинные прокручиваются. */
+    .log-md .katex { font-size: 1.05em; }
+    .log-md .katex-display { margin: 0; }
+    .log-md .math-block { display: block; margin: .45em 0; overflow-x: auto; overflow-y: hidden; }
+    .log-md sup, .log-md sub { line-height: 0; }
+    .log-md code.math-raw { white-space: pre-wrap; }
 </style>
 {# ---------- Статистика ---------- #}
 <div class="stats-grid">
@@ -162,15 +213,15 @@
                 </div>
                 <div class="log-pair">
                     {% if r.original_question %}
-                        <div class="log-q muted"><b>Было (до правки):</b><br>{{ r.original_question }}</div>
+                        <div class="log-q muted"><b>Было (до правки):</b><div class="log-md" data-raw="{{ r.original_question }}">{{ r.original_question }}</div></div>
                     {% endif %}
-                    <div class="log-q"><b>Вопрос:</b><br>{{ r.question }}</div>
+                    <div class="log-q"><b>Вопрос:</b><div class="log-md" data-raw="{{ r.question }}">{{ r.question }}</div></div>
                     {% if r.thinking %}
-                        <div class="log-think"><b>Мышление:</b><br>{{ r.thinking }}</div>
+                        <div class="log-think"><b>Мышление:</b><div class="log-md" data-raw="{{ r.thinking }}">{{ r.thinking }}</div></div>
                     {% endif %}
-                    <div class="log-a"><b>Ответ:</b><br>{{ r.answer or '—' }}</div>
+                    <div class="log-a"><b>Ответ:</b><div class="log-md" data-raw="{{ r.answer or '' }}">{{ r.answer or '—' }}</div></div>
                     {% if r.replaced_answer %}
-                        <div class="log-a muted"><b>Заменённый ответ:</b><br>{{ r.replaced_answer }}</div>
+                        <div class="log-a muted"><b>Заменённый ответ:</b><div class="log-md" data-raw="{{ r.replaced_answer }}">{{ r.replaced_answer }}</div></div>
                     {% endif %}
                 </div>
             </div>
@@ -249,6 +300,25 @@
     });
 
     apply();
+})();
+
+/* ---------- Разметка и формулы в сообщениях ----------
+   Показываем вопрос, ответ и мышление как markdown + KaTeX, а не сырым
+   текстом. Обязательно mdToHtmlSafe: вопросы пишут обычные пользователи,
+   и «<img src=x onerror=...>» в вопросе иначе выполнился бы в браузере
+   администратора. Если модуль не загрузился, в блоках остаётся исходник —
+   страница читается, просто без форматирования. */
+(function () {
+    const nodes = document.querySelectorAll('.log-md[data-raw]');
+    if (!nodes.length) return;
+    if (typeof window.mdToHtmlSafe !== 'function') return;
+
+    nodes.forEach(el => {
+        const raw = el.getAttribute('data-raw') || '';
+        if (!raw.trim()) return;          // ответа нет — оставляем прочерк
+        el.innerHTML = window.mdToHtmlSafe(raw);
+        el.classList.add('md-ready');
+    });
 })();
 
 /* Подсказки пользователей: фильтр по вхождению подстроки */
