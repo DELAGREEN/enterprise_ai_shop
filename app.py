@@ -31,7 +31,7 @@ from models import (
 )
 
 from session import get_current_user
-from routers import admin, auth, chat, public, embed, api, jobs
+from routers import admin, auth, chat, public, embed, api, jobs, media as media_router
 
 logging.basicConfig(
     level=logging.DEBUG,
@@ -122,6 +122,20 @@ MIGRATIONS = [
     "ALTER TABLE llm_request_log ADD COLUMN IF NOT EXISTS replaced_answer TEXT",
     "CREATE INDEX IF NOT EXISTS ix_llm_request_log_action"
     " ON llm_request_log (action)",
+    # Картинки из документов. Ключ — sha256 содержимого: повторный ингест
+    # того же документа не создаёт дубликат (см. media.store_image).
+    "CREATE TABLE IF NOT EXISTS media_objects ("
+    " sha VARCHAR(64) PRIMARY KEY,"
+    " mime VARCHAR(100) NOT NULL,"
+    " size INTEGER NOT NULL DEFAULT 0,"
+    " width INTEGER,"
+    " height INTEGER,"
+    " caption TEXT,"
+    " filename VARCHAR,"
+    " page INTEGER,"
+    " data BYTEA NOT NULL,"
+    " created_at TIMESTAMP NOT NULL DEFAULT NOW()"
+    ")",
 ]
 
 DEFAULT_GROUPS = [
@@ -453,7 +467,14 @@ async def auth_middleware(request: Request, call_next):
         or path.startswith("/api/v1/")
         # Прогресс присылает компонент Langflow: у него нет cookie
         # пользователя, он авторизуется своим токеном в самом эндпоинте.
-        or (path.startswith("/api/jobs/") and path.endswith("/progress"))):
+        or (path.startswith("/api/jobs/") and path.endswith("/progress"))
+        # Приём картинок от парсера — тот же случай: токен проверяется
+        # внутри эндпоинта.
+        or path.startswith("/internal/")
+        # Картинки из документов: проверку входа делает сам роутер и
+        # отвечает 403. Через middleware получился бы 302 на страницу входа,
+        # а браузер в <img> ожидает картинку, не HTML логина.
+        or path.startswith("/media/")):
         
         return await call_next(request)
 
@@ -483,3 +504,4 @@ app.include_router(chat.router)
 app.include_router(embed.router, tags=["embed"])
 app.include_router(api.router)  
 app.include_router(jobs.router)
+app.include_router(media_router.router)

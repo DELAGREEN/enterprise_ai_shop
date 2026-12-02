@@ -29,9 +29,10 @@
 """
 
 from lfx.custom.custom_component.component import Component
-from lfx.io import BoolInput, HandleInput, IntInput, Output
+from lfx.io import BoolInput, HandleInput, IntInput, Output, StrInput
 from langflow.schema import Data
 import pandas as pd
+import io
 import os
 import re
 
@@ -73,6 +74,32 @@ class UniversalGostParser(Component):
                 "связаны, и поиск не понимает, что 46,5 относится к 30."
             ),
         ),
+        StrInput(
+            name="media_url",
+            display_name="Media upload URL",
+            value="",
+            info=(
+                "Куда сохранять картинки из документа (схемы, чертежи, "
+                "графики). Приложение передаёт сюда адрес своего приёмника "
+                "через tweaks. Пусто — картинки пропускаются."
+            ),
+        ),
+        StrInput(
+            name="media_token",
+            display_name="Media upload token",
+            value="",
+            info="Токен для приёмника картинок (тот же, что у прогресса ингеста).",
+        ),
+        IntInput(
+            name="max_image_px",
+            display_name="Max image side (px)",
+            value=1400,
+            info=(
+                "До какого размера уменьшать картинку перед сохранением. "
+                "Схема ГОСТа на 1400 px занимает десятки килобайт вместо "
+                "мегабайтов скана, а для чтения с экрана этого хватает."
+            ),
+        ),
     ]
 
     outputs = [
@@ -90,6 +117,17 @@ class UniversalGostParser(Component):
             pipeline_options = PdfPipelineOptions()
             pipeline_options.document_timeout = 6000
             pipeline_options.table_structure_options.mode = TableFormerMode.ACCURATE
+            # Без этого флага Docling находит PictureItem, но не растрирует
+            # его: item.get_image(doc) возвращает None, и схемы ГОСТов
+            # теряются (проверено на gost_5781-82: 2 картинки, обе None).
+            pipeline_options.generate_picture_images = True
+            # Масштаб растеризации. 2.0 — примерно 144 dpi: на чертеже
+            # сортамента читаются размеры, а вес остаётся разумным (парсер
+            # всё равно уменьшает картинку до max_image_px).
+            try:
+                pipeline_options.images_scale = 2.0
+            except AttributeError:
+                pass
             
             cls._converter = DocumentConverter(
                 format_options={
@@ -708,6 +746,259 @@ class UniversalGostParser(Component):
                 return page
         return None
 
+    # ---------- Картинки ----------
+    #
+    # Схемы, чертежи профилей и графики Docling отдаёт как PictureItem: текст
+    # в них не читается, поэтому без картинки чанк «Схема сортамента»
+    # бесполезен. Хранить байты в Qdrant нельзя (payload сериализуется и
+    # индексируется), поэтому отправляем их в приложение, а в чанк кладём
+    # ссылку /media/<sha256>. Дедупликацию делает приложение по хэшу: при
+    # переингесте та же схема не сохраняется второй раз.
+
+    # Подпись к рисунку в ГОСТах: «Рисунок 1 — …», «Рис. 2», «Схема …».
+    RE_PICTURE_CAPTION = re.compile(
+        r"^\s*(Рис(?:унок|\.)?\s*\d*|Схема|Чертёж|Эскиз|График)\b",
+        re.IGNORECASE,
+    )
+
+    # Признаки титульного листа. Скан титула Docling тоже отдаёт как
+    # PictureItem, но текста в нём нет — он уже есть в текстовом слое, а
+    # картинка весит сотни килобайт и в ответе бесполезна.
+    RE_TITLE_PAGE = re.compile(
+        r"УДК|ГОСУДАРСТВЕННЫЙ\s+СТАНДАРТ|Издание\s+официальное",
+        re.IGNORECASE,
+    )
+
+    # Доля площади страницы, выше которой PictureItem — это скан всей
+    # страницы, а не схема. Замер по ГОСТам 8239-89 и 5781-82: настоящие
+    # схемы занимают 1–23 % страницы, поэтому 50 % — порог с запасом.
+    FULL_PAGE_RATIO = 0.5
+
+    # Картинки мельче этого по длинной стороне — декоративные линейки и
+    # эмблемы: информации в них нет, а место в чанке они занимают.
+    MIN_IMAGE_SIDE = 80
+
+    @staticmethod
+    def _page_area_ratio(item, doc) -> float:
+        """Какую долю страницы занимает картинка. 0.0 — посчитать нельзя.
+
+        Нужен, чтобы отличить схему от скана целой страницы: у скана
+        провенанс покрывает страницу целиком.
+        """
+        prov = (getattr(item, "prov", None) or [None])[0]
+        if prov is None or getattr(prov, "bbox", None) is None:
+            return 0.0
+        page = getattr(doc, "pages", {}).get(getattr(prov, "page_no", None))
+        if page is None or getattr(page, "size", None) is None:
+            return 0.0
+        b = prov.bbox
+        # Ось Y в Docling направлена вверх, поэтому b < t: берём модуль,
+        # чтобы не зависеть от направления оси в конкретной версии.
+        bw = abs(b.r - b.l)
+        bh = abs(b.b - b.t)
+        pw, ph = page.size.width, page.size.height
+        if not pw or not ph:
+            return 0.0
+        return (bw * bh) / float(pw * ph)
+
+    def _image_limit(self) -> int:
+        try:
+            return max(200, int(getattr(self, "max_image_px", 1400) or 1400))
+        except (TypeError, ValueError):
+            return 1400
+
+    def _prepare_image(self, item, doc):
+        """PictureItem → (bytes, mime, width, height) или None.
+
+        Уменьшаем до ``max_image_px`` по длинной стороне: скан на 300 dpi
+        весит мегабайты, а для чтения схемы с экрана хватает 1400 px. Это
+        ещё и защита приёмника — у него лимит на размер файла.
+        """
+        try:
+            from PIL import Image
+        except ImportError:
+            return None
+
+        try:
+            image = item.get_image(doc)
+        except Exception as e:  # noqa: BLE001
+            self.log(f"Не удалось извлечь картинку: {e}")
+            return None
+        if image is None:
+            return None
+
+        width, height = image.size
+
+        # Декоративные линейки и эмблемы: текста нет, место занимают.
+        if max(width, height) < self.MIN_IMAGE_SIDE:
+            self.log(
+                f"Картинка пропущена: {width}×{height} px — мельче "
+                f"{self.MIN_IMAGE_SIDE}, это декоративный элемент"
+            )
+            return None
+
+        # Скан целой страницы (титул): текст из неё уже разобран как текст,
+        # а картинка весит сотни килобайт и ничего не добавляет к ответу.
+        ratio = self._page_area_ratio(item, doc)
+        if ratio >= self.FULL_PAGE_RATIO:
+            self.log(
+                f"Картинка пропущена: занимает {ratio * 100:.0f}% страницы — "
+                f"это скан целой страницы"
+            )
+            return None
+
+        limit = self._image_limit()
+        if max(width, height) > limit:
+            scale = limit / float(max(width, height))
+            new_size = (max(1, int(width * scale)), max(1, int(height * scale)))
+            image = image.resize(new_size, Image.LANCZOS)
+            width, height = image.size
+
+        # PNG без потерь: на чертежах важны тонкие линии, JPEG их размывает.
+        # Но RGBA/палитровые картинки переводим в PNG, остальные — в JPEG.
+        buffer = io.BytesIO()
+        if image.mode in ("RGBA", "LA", "P"):
+            image = image.convert("RGBA")
+            image.save(buffer, format="PNG", optimize=True)
+            mime = "image/png"
+        else:
+            image = image.convert("RGB")
+            image.save(buffer, format="JPEG", quality=88, optimize=True)
+            mime = "image/jpeg"
+
+        return buffer.getvalue(), mime, width, height
+
+    def _upload_image(self, data: bytes, mime: str, caption: str,
+                      filename: str, page, width: int, height: int):
+        """Отправляет картинку в приложение. None — не приняли.
+
+        Сбой загрузки не должен ронять разбор документа: без картинки чанк
+        останется текстовым, а это лучше, чем потерять весь ГОСТ.
+        """
+        url = (getattr(self, "media_url", "") or "").strip()
+        if not url or not data:
+            return None
+
+        import base64
+        import json
+        import urllib.request
+
+        body = json.dumps({
+            "data": base64.b64encode(data).decode("ascii"),
+            "mime": mime,
+            "caption": caption,
+            "filename": filename,
+            "page": page,
+            "width": width,
+            "height": height,
+        }).encode("utf-8")
+
+        request = urllib.request.Request(
+            url,
+            data=body,
+            headers={
+                "Content-Type": "application/json",
+                "X-Progress-Token": (getattr(self, "media_token", "") or ""),
+            },
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=120) as response:
+                payload = json.load(response)
+        except Exception as e:  # noqa: BLE001
+            self.log(f"Картинка не сохранена ({filename}, стр. {page}): {e}")
+            return None
+
+        if not payload.get("stored"):
+            return None
+        return payload
+
+    @staticmethod
+    def _picture_caption(paragraphs) -> str:
+        """Подпись рисунка из последнего абзаца перед ним.
+
+        В ГОСТах подпись стоит перед схемой («Рисунок 1 — Сортамент…»).
+        Если последний абзац не похож на подпись, оставляем пустую строку:
+        придумывать подпись нельзя, она попадёт в цитату.
+        """
+        if not paragraphs:
+            return ""
+        last = (paragraphs[-1][0] or "").strip()
+        if UniversalGostParser.RE_PICTURE_CAPTION.match(last) and len(last) < 300:
+            return last
+        return ""
+
+    def _attach_images(self, results, pictures, filename=""):
+        """Прикрепляет картинки к чанкам и дописывает markdown-ссылки.
+
+        Картинка относится к ближайшему следующему чанку: Docling отдаёт
+        элементы в порядке документа, поэтому схема обычно стоит перед
+        таблицей сортамента, которую поясняет. Если подходящего чанка нет
+        (картинка в конце файла), ссылка уходит в последний чанк — лучше
+        показать её там, чем потерять.
+
+        Загрузка в приложение происходит здесь, а не при разборе: скан
+        титульного листа отсеивается только на этом шаге, и грузить его в
+        базу, чтобы потом не сослаться, незачем.
+        """
+        if not pictures or not results:
+            return results
+
+        for picture in pictures:
+            page = picture.get("page") or 0
+            target = None
+            for data in results:
+                chunk_page = (data.data or {}).get("page_from") or 0
+                if chunk_page >= page:
+                    target = data
+                    break
+            if target is None:
+                target = results[-1]
+
+            # Титул из DOCX приходит без номера страницы, а текстовый слой
+            # рядом — «УДК … ГОСУДАРСТВЕННЫЙ СТАНДАРТ». Такой скан в ответе
+            # бесполезен: всё, что на нём есть, уже в тексте чанка.
+            if not page:
+                head = (target.text or "")[:300]
+                if self.RE_TITLE_PAGE.search(head):
+                    self.log(
+                        "Картинка пропущена: похожа на скан титульного листа "
+                        f"({picture.get('width')}×{picture.get('height')})"
+                    )
+                    continue
+
+            raw = picture.get("raw") or b""
+            stored = self._upload_image(
+                raw,
+                picture.get("mime") or "image/jpeg",
+                picture.get("caption") or "",
+                filename,
+                page,
+                picture.get("width"),
+                picture.get("height"),
+            )
+            if not stored:
+                continue
+            self.log(
+                f"Картинка сохранена: стр. {page}, "
+                f"{picture.get('width')}×{picture.get('height')}, "
+                f"{len(raw) // 1024} КБ"
+            )
+
+            caption = picture.get("caption") or "Изображение из документа"
+            markdown = f"![{caption}]({stored['url']})"
+            target.text = f"{markdown}\n\n{target.text}"
+            data = dict(target.data or {})
+            data["image_url"] = stored["url"]
+            data["image_sha"] = stored["sha"]
+            data["image_caption"] = caption
+            if picture.get("width"):
+                data["image_width"] = picture["width"]
+            if picture.get("height"):
+                data["image_height"] = picture["height"]
+            target.data = data
+
+        return results
+
     def _parse_single(self, path: str):
         filename = os.path.basename(path)
         converter = self._get_converter()
@@ -727,13 +1018,31 @@ class UniversalGostParser(Component):
 
         paragraphs = []
         table_counter = 0
+        pictures: list[dict] = []
 
         for item, level in doc.iterate_items():
-            from docling_core.types.doc import TextItem, TableItem
+            from docling_core.types.doc import PictureItem, TableItem, TextItem
 
             if isinstance(item, TextItem):
                 if item.text.strip():
                     paragraphs.append((item.text.strip(), self._page_of(item)))
+
+            elif isinstance(item, PictureItem):
+                # Схема или чертёж: текст из неё не извлекается, поэтому
+                # сохраняем картинку и прикрепим её к ближайшему чанку.
+                page = self._page_of(item)
+                caption = self._picture_caption(paragraphs)
+                prepared = self._prepare_image(item, doc)
+                if prepared is None:
+                    continue
+                raw, mime, width, height = prepared
+                # В приложение не отправляем сразу: скан титула отсеивается
+                # только когда видно, в какой чанк он попал бы. Иначе в базе
+                # остаются картинки, на которые никто не ссылается.
+                pictures.append({
+                    "raw": raw, "mime": mime, "page": page,
+                    "caption": caption, "width": width, "height": height,
+                })
 
             elif isinstance(item, TableItem):
                 # 1. Сохраняем накопленный текст
@@ -776,6 +1085,12 @@ class UniversalGostParser(Component):
 
         if paragraphs:
             results.extend(self._make_text_chunks(paragraphs, filename, path))
+
+        # Картинки прикрепляем в конце: чанки уже собраны, и видно, какой из
+        # них стоит на той же странице, что и схема.
+        if pictures:
+            self.log(f"Найдено картинок: {len(pictures)}")
+            results = self._attach_images(results, pictures, filename)
 
         return results
 

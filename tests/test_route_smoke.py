@@ -4,7 +4,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app import health_check
-from routers import admin, api, auth, chat, embed, public
+from routers import admin, api, auth, chat, embed, media, public
 
 
 def build_test_app() -> FastAPI:
@@ -16,6 +16,7 @@ def build_test_app() -> FastAPI:
     app.include_router(chat.router)
     app.include_router(embed.router)
     app.include_router(api.router)
+    app.include_router(media.router)
     return app
 
 
@@ -42,6 +43,7 @@ class RouteSmokeTests(unittest.TestCase):
         self.assert_route_registered("/api/favorites/toggle", {"POST"})
         self.assert_route_registered("/api/theme", {"POST"})
         self.assert_route_registered("/branding/icon", {"GET"})
+        self.assert_route_registered("/media/{sha}", {"GET"})
         self.assert_route_registered("/icons/{icon_id}", {"GET"})
 
     def test_admin_routes_registered(self):

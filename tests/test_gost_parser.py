@@ -319,5 +319,160 @@ class ChunkIndexTests(unittest.TestCase):
         self.assertEqual(values, [0, 1, 2, 3, 4])
 
 
+def load_constants(*names: str) -> dict:
+    """Достаёт константы класса (регулярки, пороги), не импортируя модуль."""
+    source = PARSER.read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    found: dict = {}
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Assign):
+            continue
+        for target in node.targets:
+            if isinstance(target, ast.Name) and target.id in names:
+                found[target.id] = eval(  # noqa: S307
+                    compile(ast.Expression(node.value), str(PARSER), "eval"),
+                    {"re": re},
+                )
+    missing = set(names) - set(found)
+    if missing:
+        raise AssertionError(f"в {PARSER.name} нет констант: {sorted(missing)}")
+    return found
+
+
+class _BBox:
+    def __init__(self, l, t, r, b):
+        self.l, self.t, self.r, self.b = l, t, r, b
+
+
+class _Prov:
+    def __init__(self, page_no, bbox):
+        self.page_no = page_no
+        self.bbox = bbox
+
+
+class _Item:
+    def __init__(self, prov):
+        self.prov = prov
+
+
+class _Page:
+    def __init__(self, width, height):
+        self.size = type("S", (), {"width": width, "height": height})()
+
+
+class _Doc:
+    def __init__(self, pages):
+        self.pages = pages
+
+
+class _Chunk:
+    """Минимальный Data: у настоящего есть text и data."""
+
+    def __init__(self, text, page):
+        self.text = text
+        self.data = {"page_from": page}
+
+
+class _Stub:
+    """Подставной компонент: нужны log, регулярка и приёмник картинок."""
+
+    def __init__(self, regex):
+        self.RE_TITLE_PAGE = regex
+        self.logged: list[str] = []
+        self.uploads = 0
+
+    def log(self, message, *args):
+        self.logged.append(message)
+
+    def _upload_image(self, data, mime, caption, filename, page, width, height):
+        # Настоящий метод ходит по HTTP в приложение; здесь фиксируем факт
+        # вызова, чтобы тест мог проверить, что отсеянная картинка не ушла.
+        self.uploads += 1
+        return {"url": "/media/abc", "sha": "abc", "stored": True}
+
+
+@unittest.skipUnless(PARSER.is_file(), "компонент недоступен")
+class PageAreaRatioTests(unittest.TestCase):
+    """Скан страницы целиком отличается от схемы по площади провенанса.
+
+    Замер по ГОСТам 8239-89 и 5781-82: настоящие схемы занимают 1–23 %
+    страницы. Скан титула занимает её всю, и его картинка весит сотни
+    килобайт, не добавляя ничего к текстовому слою.
+    """
+
+    def setUp(self):
+        self.ratio = load_methods("_page_area_ratio")["_page_area_ratio"]
+        self.doc = _Doc({1: _Page(595.0, 842.0)})
+
+    def test_full_page_scan_is_about_one(self):
+        item = _Item([_Prov(1, _BBox(0, 842, 595, 0))])
+        self.assertAlmostEqual(self.ratio(item, self.doc), 1.0, places=2)
+
+    def test_scheme_is_small(self):
+        # Реальная схема из ГОСТ 8239-89: 139×184 на странице A4.
+        item = _Item([_Prov(1, _BBox(10, 700, 149, 516))])
+        self.assertAlmostEqual(self.ratio(item, self.doc), 0.051, places=2)
+
+    def test_negative_height_still_positive(self):
+        # В этой версии Docling b < t: модуль обязателен, иначе выйдет минус
+        # и любая картинка пройдёт как «маленькая».
+        item = _Item([_Prov(1, _BBox(10, 184, 149, 0))])
+        self.assertGreater(self.ratio(item, self.doc), 0.0)
+
+    def test_without_provenance_is_zero(self):
+        self.assertEqual(self.ratio(_Item([]), self.doc), 0.0)
+
+    def test_unknown_page_is_zero(self):
+        item = _Item([_Prov(99, _BBox(0, 842, 595, 0))])
+        self.assertEqual(self.ratio(item, self.doc), 0.0)
+
+
+@unittest.skipUnless(PARSER.is_file(), "компонент недоступен")
+class ImageFilterTests(unittest.TestCase):
+    """Титул из DOCX приходит без номера страницы — ловим по тексту рядом."""
+
+    def setUp(self):
+        self.attach = load_methods("_attach_images")["_attach_images"]
+        self.consts = load_constants("RE_TITLE_PAGE")
+        self.stub = _Stub(self.consts["RE_TITLE_PAGE"])
+
+    def _picture(self, page):
+        return {"raw": b"x" * 10, "mime": "image/jpeg", "page": page,
+                "caption": "", "width": 1196, "height": 1392}
+
+    def test_title_scan_without_page_is_skipped(self):
+        chunk = _Chunk(
+            "УДК 621.822.5-213\tГруппа ПО\nГОСУДАРСТВЕННЫЙ СТАНДАРТ СОЮЗА ССР",
+            page=None,
+        )
+        out = self.attach(self.stub, [chunk], [self._picture(None)])
+        self.assertNotIn("image_url", out[0].data)
+        self.assertNotIn("/media/abc", out[0].text)
+        # Главное: отсеянная картинка не должна уходить в приложение —
+        # иначе в media_objects остаются записи без ссылок.
+        self.assertEqual(self.stub.uploads, 0)
+
+    def test_real_scheme_without_page_is_kept(self):
+        chunk = _Chunk("1 Настоящий стандарт распространяется на корпуса", page=None)
+        out = self.attach(self.stub, [chunk], [self._picture(None)])
+        self.assertIn("/media/abc", out[0].text)
+        self.assertEqual(out[0].data["image_url"], "/media/abc")
+        self.assertEqual(self.stub.uploads, 1)
+
+    def test_page_picture_is_not_filtered_by_text(self):
+        # У картинок с номером страницы отсечку делает _prepare_image,
+        # поэтому текстовый фильтр к ним не применяется.
+        chunk = _Chunk("УДК 621.822.5-213", page=4)
+        out = self.attach(self.stub, [chunk], [self._picture(4)])
+        self.assertIn("/media/abc", out[0].text)
+        self.assertEqual(self.stub.uploads, 1)
+
+    def test_prepare_image_has_both_guards(self):
+        body = load_methods("_prepare_image")["_prepare_image"]
+        self.assertIn("MIN_IMAGE_SIDE", body.__code__.co_names)
+        self.assertIn("FULL_PAGE_RATIO", body.__code__.co_names)
+        self.assertIn("_page_area_ratio", body.__code__.co_names)
+
+
 if __name__ == "__main__":
     unittest.main()
