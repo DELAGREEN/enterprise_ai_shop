@@ -240,10 +240,17 @@
         border-color: var(--primary);
     }
 
-    /* ---------- Сворачивание списка чатов ---------- */
-    .chat-layout.hide-sidebar { grid-template-columns: 0 1fr; }
+    /* ---------- Сворачивание списка чатов ----------
+       Ловушка: `grid-template-columns: 0 1fr` вместе с `display: none` на
+       сайдбаре убирает сайдбар из сетки, и `.chat-main` становится ПЕРВЫМ
+       элементом — то есть попадает в колонку шириной 0. Интерфейс исчезает
+       целиком, вместе с кнопкой, которая могла бы его вернуть.
+       Поэтому при скрытом сайдбаре колонка остаётся одна. */
+    .chat-layout.hide-sidebar {
+        grid-template-columns: 1fr;
+        gap: 0;
+    }
     .chat-layout.hide-sidebar .sidebar { display: none; }
-    .chat-layout.hide-sidebar { gap: 0; }
     .thinking {
         background: var(--warning-soft);
         border-left: 3px solid var(--warning-border);
@@ -791,16 +798,37 @@ function applySidebarState(hidden) {
     }
 }
 
+/* Страховка от «пустого интерфейса».
+   Состояние сайдбара хранится в localStorage, а кнопка возврата живёт внутри
+   основной области. Если CSS когда-нибудь снова схлопнет её в ноль, выйти
+   будет нечем: кнопка нулевой ширины. Поэтому после применения состояния
+   проверяем, что область чата реально имеет ширину, и при нуле показываем
+   сайдбар обратно, сбрасывая сохранённое состояние. */
+function ensureLayoutUsable() {
+    const main = document.querySelector('.chat-main');
+    if (!main) return;
+    if (main.getBoundingClientRect().width >= 1) return;
+
+    console.warn('chat: основная область нулевой ширины, показываю сайдбар обратно');
+    sidebarHidden = false;
+    applySidebarState(false);
+    try {
+        localStorage.removeItem(SIDEBAR_KEY);
+    } catch (e) { /* приватный режим */ }
+}
+
 let sidebarHidden = false;
 try {
     sidebarHidden = localStorage.getItem(SIDEBAR_KEY) === '1';
 } catch (e) { /* приватный режим: просто не запоминаем */ }
 applySidebarState(sidebarHidden);
+ensureLayoutUsable();
 
 if (sidebarToggle) {
     sidebarToggle.addEventListener('click', () => {
         sidebarHidden = !sidebarHidden;
         applySidebarState(sidebarHidden);
+        ensureLayoutUsable();
         try {
             localStorage.setItem(SIDEBAR_KEY, sidebarHidden ? '1' : '0');
         } catch (e) { /* ignore */ }
