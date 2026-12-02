@@ -34,6 +34,40 @@
         align-items: center;
     }
     .sidebar-header h3 { margin: 0; font-size: 1rem; }
+
+    /* ---------- Кнопка «Новый чат» ----------
+       Как в DeepSeek: «таблетка» на всю ширину панели, иконка и текст.
+       Базовый стиль `button` заливает синим и ставит радиус 6px — здесь
+       всё перекрываем, иначе кнопка выбивается из панели. */
+    .sidebar-new-chat { margin: 12px 12px 6px; }
+    .new-chat-btn {
+        width: 100%;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 8px;
+        padding: 10px 14px;
+        border: 1px solid var(--border);
+        border-radius: 999px;
+        background: var(--surface);
+        color: var(--text-strong);
+        font-size: .9rem;
+        font-weight: 500;
+        line-height: 1.2;
+        cursor: pointer;
+        transition: background-color .15s, border-color .15s;
+    }
+    .new-chat-btn:hover {
+        background: var(--surface-3);
+        border-color: var(--border-strong);
+        opacity: 1;
+    }
+    .new-chat-btn:focus-visible {
+        outline: 2px solid var(--primary);
+        outline-offset: 2px;
+    }
+    .new-chat-btn[disabled] { opacity: .6; cursor: progress; }
+    .new-chat-btn .ico { font-size: 1.05rem; }
     .chats-list { flex: 1; overflow-y: auto; padding: 6px; }
     .chat-item {
         padding: 10px;
@@ -479,10 +513,18 @@
     <aside class="sidebar">
         <div class="sidebar-header">
             <h3>Мои чаты</h3>
-            <form method="post" action="/chat/{{ flow_id }}/new" style="margin: 0;">
-                <button type="submit" title="Новый чат">+ Новый</button>
-            </form>
         </div>
+        {# Кнопка нового чата — как в DeepSeek: на всю ширину панели,
+           иконка слева, текст по центру. Отдельной строкой под заголовком,
+           потому что в одну строку с «Мои чаты» она не влезает и ломает
+           выравнивание. #}
+        <form method="post" action="/chat/{{ flow_id }}/new"
+              class="new-chat-form sidebar-new-chat" id="newChatFormSide">
+            <button type="submit" class="new-chat-btn" title="Создать новый чат">
+                <span class="ico ico-message-plus"></span>
+                <span>Новый чат</span>
+            </button>
+        </form>
         <div class="chats-list">
             {% if not chats %}
                 <div class="empty-hint">Чатов ещё нет</div>
@@ -525,7 +567,7 @@
                        перехватывает отправку и переходит сразу, без
                        предупреждения о повторной отправке формы. #}
                     <form method="post" action="/chat/{{ flow_id }}/new"
-                          id="newChatForm" class="pill-form">
+                          id="newChatForm" class="pill-form new-chat-form">
                         <button type="submit" class="pill-btn" id="newChatBtn"
                                 title="Новый чат" aria-label="Новый чат">
                             <span class="ico ico-message-plus"></span>
@@ -848,17 +890,17 @@ searchBtn.addEventListener('click', () => alert('Функция поиска п�
    отвечает 302 на его адрес. Перехватываем отправку, чтобы после создания
    не оставалось предупреждения «повторная отправка формы» при обновлении
    страницы. Если fetch не сработал — отправляем форму обычным способом:
-   кнопка обязана работать и без JS. */
-const newChatForm = document.getElementById('newChatForm');
-const newChatBtn = document.getElementById('newChatBtn');
+   кнопка обязана работать и без JS.
 
-async function createChatAndGo(event) {
+   Обработчик общий: кнопок две (в панели и в капсуле шапки), и обе должны
+   вести себя одинаково. Поэтому вешаем на класс, а не на конкретный id. */
+async function createChatAndGo(form, button, event) {
     if (event) event.preventDefault();
-    if (!newChatForm || !newChatBtn || newChatBtn.disabled) return;
+    if (!form || !button || button.disabled) return;
 
-    newChatBtn.disabled = true;
+    button.disabled = true;
     try {
-        const response = await fetch(newChatForm.action, {
+        const response = await fetch(form.action, {
             method: 'POST',
             credentials: 'same-origin',
             redirect: 'follow',
@@ -873,12 +915,14 @@ async function createChatAndGo(event) {
         console.warn('chat: не удалось создать чат через fetch', err);
     }
     // Запасной путь: обычная отправка формы (сервер сам сделает redirect).
-    newChatForm.submit();
+    form.submit();
 }
 
-if (newChatForm) {
-    newChatForm.addEventListener('submit', createChatAndGo);
-}
+document.querySelectorAll('form.new-chat-form').forEach(form => {
+    const button = form.querySelector('button[type="submit"]');
+    if (!button) return;
+    form.addEventListener('submit', ev => createChatAndGo(form, button, ev));
+});
 
 /* ---------- Сворачивание списка чатов ----------
    Состояние живёт в localStorage: если человек убрал панель, она не должна
