@@ -127,6 +127,10 @@
         overflow: hidden;
         text-overflow: ellipsis;
     }
+    /* Пустой счётчик не занимает место: иначе кнопки съезжают вправо,
+       хотя слева ничего нет. */
+    .select-bar .select-count:empty { display: none; }
+    .select-bar .select-count:empty + button { margin-left: auto; }
     .select-bar button {
         padding: 6px 10px;
         font-size: .8rem;
@@ -650,7 +654,9 @@
            вместе с чекбоксами: так «Удалить» не путается с одиночным
            удалением строки. #}
         <div class="select-bar" id="selectBar">
-            <span class="select-count" id="selectCount">Ничего не выбрано</span>
+            {# Счётчик пустой по умолчанию и появляется только при выборе:
+               без него кнопки стоят ровно, без «пустого» места слева. #}
+            <span class="select-count" id="selectCount"></span>
             <button type="button" class="btn-bulk-delete" id="bulkDeleteBtn" disabled>
                 <span class="ico ico-trash"></span> Удалить
             </button>
@@ -1398,8 +1404,8 @@ function pickedIds() {
 function refreshSelectBar() {
     const ids = pickedIds();
     if (selectCount) {
-        // Пока ничего не выбрано, подпись пустая: «Ничего не выбрано»
-        // занимает всю строку и выталкивает кнопки за пределы панели.
+        // Пустая строка при нуле: подпись «ничего не выбрано» только
+        // занимает место и отодвигает кнопки.
         selectCount.textContent = ids.length ? `Выбрано: ${ids.length}` : '';
     }
     if (bulkDeleteBtn) bulkDeleteBtn.disabled = ids.length === 0;

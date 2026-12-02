@@ -329,6 +329,21 @@ class BulkSelectTests(unittest.TestCase):
         self.assertIn("ids.includes(chatId)", body)
         self.assertIn("window.location.href", body)
 
+    def test_no_placeholder_text_in_counter(self):
+        # «Ничего не выбрано» занимало строку и отодвигало кнопки.
+        self.assertNotIn("Ничего не выбрано", self.html)
+        start = self.html.find('id="selectCount"')
+        tag = self.html[start:self.html.find("</span>", start)]
+        self.assertNotIn("Выбрано", tag)
+
+    def test_empty_counter_takes_no_space(self):
+        self.assertIn(".select-bar .select-count:empty { display: none; }", self.html)
+
+    def test_counter_shows_count_when_selected(self):
+        body = self.html.split("function refreshSelectBar", 1)[1]
+        body = body.split("\n}", 1)[0]
+        self.assertIn("Выбрано: ${ids.length}", body)
+
     def test_delete_is_confirmed(self):
         self.assertIn("confirm(", self._handler())
 
