@@ -79,6 +79,15 @@
        уводил бы из списка вместо выбора. */
     .sidebar-header { gap: 8px; }
     .sidebar-header h3 { flex: 1; }
+    /* Кнопки управления списком — одной группой справа от заголовка:
+       свернуть панель, поиск, режим выделения. Раньше «свернуть» и
+       «поиск» стояли в капсуле шапки чата и дублировали панель. */
+    .sidebar-actions {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        flex: none;
+    }
     .sidebar-header .ghost-btn {
         height: 30px;
         min-width: 30px;
@@ -330,6 +339,28 @@
         height: 16px;
         background: var(--border);
         margin: 0 2px;
+    }
+    /* ---------- Капсула нужна только при свёрнутом списке ----------
+       Пока панель чатов раскрыта, её действия стоят в шапке самой панели
+       (#sidebarToggle, #searchBtn, #selectModeBtn), а капсула в шапке чата
+       только дублирует их и отнимает ширину у заголовка. Поэтому при
+       раскрытом списке она скрыта.
+       При свёрнутом — наоборот, видна: это единственный способ вернуть
+       список, ведь кнопки внутри `.sidebar` при `display:none` недоступны.
+       Исключение — режим выделения: его включает кнопка в панели, но
+       капсулу в шапке он показывает (см. правило ниже) — «Новый чат»
+       остаётся под рукой, а действия списка стоят в самой панели рядом
+       с чекбоксами. */
+    .chat-layout:not(.hide-sidebar) .chat-header .nav-pill { display: none; }
+    .chat-layout:not(.hide-sidebar) .sidebar.select-mode ~ .chat-main .nav-pill {
+        display: inline-flex;
+    }
+    /* Кнопка «показать список» нужна только в свёрнутом состоянии: при
+       раскрытой панели она скрыта вместе с разделителем, иначе капсула в
+       режиме выделения показывала бы возврат уже открытого списка. */
+    .chat-layout:not(.hide-sidebar) .nav-pill .pill-show,
+    .chat-layout:not(.hide-sidebar) .nav-pill .pill-show + .pill-sep {
+        display: none;
     }
     .toolbar { display: flex; gap: 8px; align-items: center; }
     .messages { flex: 1; overflow-y: auto; padding: 16px; }
@@ -723,11 +754,22 @@
     <aside class="sidebar" id="sidebar">
         <div class="sidebar-header">
             <h3>Мои чаты</h3>
-            <button type="button" class="ghost-btn" id="selectModeBtn"
-                    title="Выделить несколько чатов" aria-label="Выделить несколько чатов"
-                    aria-pressed="false">
-                <span class="ico ico-select"></span>
-            </button>
+            <div class="sidebar-actions" role="group" aria-label="Управление списком чатов">
+                <button type="button" class="ghost-btn" id="sidebarToggle"
+                        title="Скрыть список чатов" aria-label="Скрыть список чатов"
+                        aria-controls="sidebar" aria-expanded="true">
+                    <span class="ico ico-panel"></span>
+                </button>
+                <button type="button" class="ghost-btn" id="searchBtn"
+                        title="Поиск" aria-label="Поиск">
+                    <span class="ico ico-search"></span>
+                </button>
+                <button type="button" class="ghost-btn" id="selectModeBtn"
+                        title="Выделить несколько чатов" aria-label="Выделить несколько чатов"
+                        aria-pressed="false">
+                    <span class="ico ico-select"></span>
+                </button>
+            </div>
         </div>
         {# Кнопка нового чата — как в DeepSeek: на всю ширину панели,
            иконка слева, текст по центру. Отдельной строкой под заголовком,
@@ -786,13 +828,13 @@
         <div class="chat-header">
             <div class="header-left">
                 <div class="nav-pill" role="group" aria-label="Управление чатом">
-                    <button type="button" class="pill-btn" id="sidebarToggle"
-                            title="Скрыть список чатов" aria-label="Скрыть список чатов">
+                    {# Кнопка возврата списка: видна только при свёрнутой
+                       панели — пока она раскрыта, то же действие стоит в её
+                       шапке (#sidebarToggle). #}
+                    <button type="button" class="pill-btn pill-show" id="sidebarShowBtn"
+                            title="Показать список чатов" aria-label="Показать список чатов"
+                            aria-controls="sidebar" aria-expanded="true">
                         <span class="ico ico-panel"></span>
-                    </button>
-                    <button type="button" class="pill-btn" id="searchBtn"
-                            title="Поиск" aria-label="Поиск">
-                        <span class="ico ico-search"></span>
                     </button>
                     <span class="pill-sep" aria-hidden="true"></span>
                     {# Форма, а не ссылка: чат создаётся POST'ом, но JS
@@ -1181,18 +1223,23 @@ document.querySelectorAll('form.new-chat-form').forEach(form => {
 
 /* ---------- Сворачивание списка чатов ----------
    Состояние живёт в localStorage: если человек убрал панель, она не должна
-   возвращаться при каждом переходе между чатами. */
+   возвращаться при каждом переходе между чатами.
+   Сворачивает и возвращает список одна и та же операция, но кнопки разные:
+   в раскрытой панели её шапка (#sidebarToggle), в свёрнутом состоянии —
+   капсула шапки чата (#sidebarShowBtn), потому что кнопки внутри скрытой
+   `.sidebar` недоступны. Каждая из них видна только в своём состоянии,
+   поэтому подписи постоянные и не переключаются. */
 const chatLayout = document.querySelector('.chat-layout');
 const sidebarToggle = document.getElementById('sidebarToggle');
+const sidebarShowBtn = document.getElementById('sidebarShowBtn');
 const SIDEBAR_KEY = 'chat.sidebar.hidden';
 
 function applySidebarState(hidden) {
     chatLayout.classList.toggle('hide-sidebar', hidden);
-    if (sidebarToggle) {
-        const label = hidden ? 'Показать список чатов' : 'Скрыть список чатов';
-        sidebarToggle.title = label;
-        sidebarToggle.setAttribute('aria-label', label);
-    }
+    // aria-expanded — для скринридера состояние важнее названия кнопки.
+    [sidebarToggle, sidebarShowBtn].forEach(btn => {
+        if (btn) btn.setAttribute('aria-expanded', hidden ? 'false' : 'true');
+    });
 }
 
 /* Страховка от «пустого интерфейса».
@@ -1221,15 +1268,22 @@ try {
 applySidebarState(sidebarHidden);
 ensureLayoutUsable();
 
+/* Переключение панели: одна операция на две кнопки — свернуть из шапки
+   панели и вернуть из капсулы шапки чата. */
+function toggleSidebar() {
+    sidebarHidden = !sidebarHidden;
+    applySidebarState(sidebarHidden);
+    ensureLayoutUsable();
+    try {
+        localStorage.setItem(SIDEBAR_KEY, sidebarHidden ? '1' : '0');
+    } catch (e) { /* ignore */ }
+}
+
 if (sidebarToggle) {
-    sidebarToggle.addEventListener('click', () => {
-        sidebarHidden = !sidebarHidden;
-        applySidebarState(sidebarHidden);
-        ensureLayoutUsable();
-        try {
-            localStorage.setItem(SIDEBAR_KEY, sidebarHidden ? '1' : '0');
-        } catch (e) { /* ignore */ }
-    });
+    sidebarToggle.addEventListener('click', () => toggleSidebar());
+}
+if (sidebarShowBtn) {
+    sidebarShowBtn.addEventListener('click', () => toggleSidebar());
 }
 
 /* ---------- Утилиты ---------- */

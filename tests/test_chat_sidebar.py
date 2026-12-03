@@ -15,7 +15,12 @@
 всё-таки оказалась нулевой.
 """
 
+import html as html_mod
+import json
 import re
+import shutil
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -91,12 +96,19 @@ class SidebarRecoveryTests(unittest.TestCase):
     def setUp(self):
         self.html = render_chat()
 
-    def test_toggle_lives_in_main_area(self):
-        # Кнопка обязана быть доступной при скрытом сайдбаре — значит она
-        # не внутри .sidebar.
+    def test_restore_control_lives_in_main_area(self):
+        # Возврат списка обязан быть доступен при свёрнутой панели — значит
+        # кнопка не внутри .sidebar, иначе её просто нет на странице.
         main = self.html.split('<section class="chat-main">', 1)
         self.assertEqual(len(main), 2, "нет .chat-main")
-        self.assertIn('id="sidebarToggle"', main[1].split("</section>", 1)[0])
+        self.assertIn('id="sidebarShowBtn"', main[1].split("</section>", 1)[0])
+
+    def test_collapse_control_lives_in_sidebar(self):
+        # Сворачивает панель кнопка в её же шапке: пока панель раскрыта,
+        # капсула в шапке чата скрыта.
+        side = self.html.split('<aside class="sidebar"', 1)[1].split("</aside>", 1)[0]
+        self.assertIn('id="sidebarToggle"', side)
+        self.assertIn('id="searchBtn"', side)
 
     def test_layout_guard_exists(self):
         self.assertIn("function ensureLayoutUsable()", self.html)
@@ -116,8 +128,16 @@ class SidebarRecoveryTests(unittest.TestCase):
     def test_guard_runs_on_load_and_on_toggle(self):
         body = self.html.split("applySidebarState(sidebarHidden);", 1)[1]
         self.assertIn("ensureLayoutUsable();", body.split("if (sidebarToggle)", 1)[0])
-        click = self.html.split("sidebarToggle.addEventListener", 1)[1]
-        self.assertIn("ensureLayoutUsable();", click.split("});", 1)[0])
+        # Переключение живёт в одной функции, её и зовут обе кнопки.
+        toggle = self.html.split("function toggleSidebar()", 1)[1]
+        toggle = toggle.split("\n}", 1)[0]
+        self.assertIn("applySidebarState(sidebarHidden)", toggle)
+        self.assertIn("ensureLayoutUsable();", toggle)
+
+    def test_both_toggle_buttons_share_one_handler(self):
+        for btn in ("sidebarToggle", "sidebarShowBtn"):
+            line = self.html.split(f"{btn}.addEventListener", 1)[1].split("\n", 1)[0]
+            self.assertIn("toggleSidebar()", line, btn)
 
     def test_state_is_persisted_between_pages(self):
         self.assertIn("localStorage.setItem(SIDEBAR_KEY", self.html)
@@ -125,7 +145,7 @@ class SidebarRecoveryTests(unittest.TestCase):
 
 @unittest.skipUnless(CHAT.is_file(), "шаблон недоступен")
 class NavPillTests(unittest.TestCase):
-    """Три кнопки управления собраны в одну капсулу, как в DeepSeek."""
+    """В капсуле шапки — возврат списка и «Новый чат», как в DeepSeek."""
 
     def setUp(self):
         self.html = render_chat()
@@ -135,14 +155,19 @@ class NavPillTests(unittest.TestCase):
         self.pill = self.html[start:self.html.find("</div>", self.html.find(
             'id="newChatForm"', start))]
 
-    def test_group_contains_three_buttons(self):
-        self.assertIn('id="sidebarToggle"', self.pill)
-        self.assertIn('id="searchBtn"', self.pill)
+    def test_group_contains_show_and_new_chat(self):
+        self.assertIn('id="sidebarShowBtn"', self.pill)
         self.assertIn('id="newChatBtn"', self.pill)
+
+    def test_duplicates_are_moved_out(self):
+        # «Свернуть» и «поиск» переехали в шапку панели: в капсуле они
+        # дублировали бы кнопки, которые и так на виду.
+        self.assertNotIn('id="sidebarToggle"', self.pill)
+        self.assertNotIn('id="searchBtn"', self.pill)
 
     def test_buttons_are_icon_only(self):
         # Текст в кнопке разрывает «таблетку» — остаются только иконки.
-        for icon in ("ico-panel", "ico-search", "ico-message-plus"):
+        for icon in ("ico-panel", "ico-message-plus"):
             self.assertIn(icon, self.pill)
         self.assertNotIn("> Поиск<", self.pill)
 
@@ -164,6 +189,70 @@ class NavPillTests(unittest.TestCase):
         base = (ROOT / "templates" / "base.html").read_text(encoding="utf-8")
         self.assertIn("ico-panel", base)
         self.assertIn("ico-message-plus", base)
+
+
+@unittest.skipUnless(CHAT.is_file(), "шаблон недоступен")
+class SidebarActionsTests(unittest.TestCase):
+    """Кнопки управления списком — одной группой в шапке панели."""
+
+    def setUp(self):
+        self.html = render_chat()
+        side = self.html.split('<aside class="sidebar"', 1)[1].split("</aside>", 1)[0]
+        self.group = side.split('<div class="sidebar-actions"', 1)
+        self.assertEqual(len(self.group), 2, "нет группы .sidebar-actions")
+        self.group = self.group[1]
+
+    def test_group_holds_three_buttons(self):
+        for btn_id in ("sidebarToggle", "searchBtn", "selectModeBtn"):
+            self.assertIn(f'id="{btn_id}"', self.group, btn_id)
+
+    def test_order_collapse_search_select(self):
+        # «Выделить» осталась крайней справа — к ней привыкли; свернуть
+        # панель логично первым, рядом с заголовком списка.
+        ids = [self.group.find(f'id="{i}"')
+               for i in ("sidebarToggle", "searchBtn", "selectModeBtn")]
+        self.assertEqual(ids, sorted(ids), "кнопки стоят не в том порядке")
+
+    def test_ids_are_unique(self):
+        # Кнопки переехали, а не размножились: дубль id ломает обработчики.
+        for btn_id in ("sidebarToggle", "searchBtn", "selectModeBtn"):
+            self.assertEqual(self.html.count(f'id="{btn_id}"'), 1, btn_id)
+
+    def test_group_buttons_are_ghost(self):
+        for btn_id in ("sidebarToggle", "searchBtn", "selectModeBtn"):
+            pos = self.group.find(f'id="{btn_id}"')
+            tag = self.group[self.group.rfind("<button", 0, pos):]
+            self.assertIn('class="ghost-btn"', tag[:tag.find(">") + 1], btn_id)
+
+
+@unittest.skipUnless(CHAT.is_file(), "шаблон недоступен")
+class HeaderPillVisibilityTests(unittest.TestCase):
+    """Капсула шапки скрыта, пока список раскрыт, и появляется в выделении."""
+
+    def setUp(self):
+        self.html = render_chat()
+
+    def rule(self, selector: str) -> str:
+        match = re.search(re.escape(selector) + r"\s*\{([^}]*)\}", self.html, re.S)
+        self.assertIsNotNone(match, f"нет правила {selector}")
+        return match.group(1)
+
+    def test_pill_hidden_while_sidebar_open(self):
+        rule = self.rule(".chat-layout:not(.hide-sidebar) .chat-header .nav-pill")
+        self.assertIn("display: none", rule)
+
+    def test_pill_returns_in_select_mode(self):
+        # Просьба: после нажатия #selectModeBtn блок кнопок снова виден.
+        rule = self.rule(
+            ".chat-layout:not(.hide-sidebar) .sidebar.select-mode ~ .chat-main .nav-pill"
+        )
+        self.assertIn("display: inline-flex", rule)
+
+    def test_restore_button_hidden_while_sidebar_open(self):
+        # В режиме выделения капсула видна, но «показать список» в ней
+        # бессмысленна: список и так раскрыт.
+        css = self.html.split(".nav-pill .pill-show + .pill-sep", 1)[0]
+        self.assertIn(".chat-layout:not(.hide-sidebar) .nav-pill .pill-show", css)
 
 
 @unittest.skipUnless(CHAT.is_file(), "шаблон недоступен")
@@ -532,5 +621,112 @@ class RegenerateButtonTests(unittest.TestCase):
         self.assertIn("cancel.textContent = 'Отмена'", body)
 
 
+PANEL_PROBE = """<pre id="out"></pre>
+<script>
+(function () {
+    function display(sel) {
+        var el = document.querySelector(sel);
+        if (!el) return 'missing';
+        // Внутри flex-контейнера inline-flex blockify-ится в flex, поэтому
+        // сравниваем не с конкретным значением, а с «не none».
+        return getComputedStyle(el).display === 'none' ? 'none' : 'visible';
+    }
+    function run() {
+        var layout = document.querySelector('.chat-layout');
+        var showBtn = document.getElementById('sidebarShowBtn');
+        var out = {};
+        // Список раскрыт: капсула в шапке не нужна.
+        out.open = display('.chat-header .nav-pill');
+        out.restoreHiddenWhenOpen = showBtn ? showBtn.offsetWidth : -1;
+        // Список свёрнут: капсула — единственный способ его вернуть.
+        layout.classList.add('hide-sidebar');
+        out.collapsed = display('.chat-header .nav-pill');
+        out.restoreVisibleWhenCollapsed = showBtn ? showBtn.offsetWidth : -1;
+        layout.classList.remove('hide-sidebar');
+        // Режим выделения возвращает капсулу (запрос: после нажатия
+        // #selectModeBtn блок кнопок снова виден).
+        setSelectMode(true);
+        out.select = display('.chat-header .nav-pill');
+        out.restoreHiddenInSelect = showBtn ? showBtn.offsetWidth : -1;
+        setSelectMode(false);
+        out.afterSelect = display('.chat-header .nav-pill');
+        // Кнопки управления списком живут в шапке панели.
+        out.actions = document.querySelectorAll('.sidebar-actions > button').length;
+        document.getElementById('out').textContent = JSON.stringify(out);
+    }
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', run);
+    } else {
+        run();
+    }
+})();
+</script>
+"""
+
+
+def find_chromium():
+    for name in ("chromium", "chromium-browser", "google-chrome", "google-chrome-stable"):
+        path = shutil.which(name)
+        if path:
+            return path
+    return None
+
+
+@unittest.skipUnless(CHAT.is_file(), "шаблон недоступен")
+@unittest.skipUnless(find_chromium(), "нет headless-браузера")
+class HeaderPillBehaviourTests(unittest.TestCase):
+    """Реальный браузер: капсула скрывается и возвращается как задумано."""
+
+    @classmethod
+    def setUpClass(cls):
+        page = render_chat()
+        head, sep, tail = page.rpartition("</body>")
+        assert sep, "в chat.html нет </body>"
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "chat.html"
+            path.write_text(head + PANEL_PROBE + sep + tail, encoding="utf-8")
+            proc = subprocess.run(
+                [
+                    find_chromium(),
+                    "--headless=new",
+                    "--no-sandbox",
+                    "--allow-file-access-from-files",
+                    "--window-size=1280,900",
+                    "--virtual-time-budget=4000",
+                    "--dump-dom",
+                    path.as_uri(),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=90,
+            )
+        match = re.search(r'<pre id="out">(.*?)</pre>', proc.stdout, re.S)
+        if not match:
+            raise AssertionError(
+                f"проба не отдала состояние панели:\n"
+                f"{proc.stdout[:800]}\n{proc.stderr[:800]}"
+            )
+        cls.state = json.loads(html_mod.unescape(match.group(1)))
+
+    def test_pill_hidden_while_sidebar_open(self):
+        self.assertEqual(self.state["open"], "none")
+
+    def test_pill_shown_when_sidebar_collapsed(self):
+        self.assertEqual(self.state["collapsed"], "visible")
+
+    def test_pill_shown_in_select_mode(self):
+        self.assertEqual(self.state["select"], "visible")
+        self.assertEqual(self.state["afterSelect"], "none")
+
+    def test_restore_button_only_when_collapsed(self):
+        self.assertEqual(self.state["restoreHiddenWhenOpen"], 0)
+        self.assertEqual(self.state["restoreHiddenInSelect"], 0)
+        self.assertGreater(self.state["restoreVisibleWhenCollapsed"], 0)
+
+    def test_three_buttons_in_sidebar_header(self):
+        self.assertEqual(self.state["actions"], 3)
+
+
 if __name__ == "__main__":
     unittest.main()
+
