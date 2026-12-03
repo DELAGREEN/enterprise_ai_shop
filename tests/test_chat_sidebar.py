@@ -766,6 +766,117 @@ class HeaderPillBehaviourTests(unittest.TestCase):
         self.assertEqual(self.state["errs"], [])
 
 
+HEADER_PROBE = """<pre id="out"></pre>
+<script>
+window.__errs = [];
+window.addEventListener('error', function (e) { window.__errs.push(String(e.message)); });
+document.addEventListener('DOMContentLoaded', function () {
+    setTimeout(function () {
+        var q = new URLSearchParams(location.search);
+        if (q.get('collapse')) document.getElementById('sidebarToggle').click();
+
+        var main = document.querySelector('.chat-main');
+        var h2 = document.querySelector('.chat-header h2');
+        var toolbar = document.querySelector('.chat-header .toolbar');
+        var left = document.querySelector('.chat-header .header-left');
+        function box(el) {
+            var r = el.getBoundingClientRect();
+            return {left: Math.round(r.left), right: Math.round(r.right),
+                    w: Math.round(r.width), mid: Math.round((r.left + r.right) / 2)};
+        }
+        var out = {
+            main: box(main),
+            h2: box(h2),
+            toolbar: box(toolbar),
+            left: box(left),
+            doc: document.documentElement.clientWidth + '/' + document.documentElement.scrollWidth,
+            errs: window.__errs
+        };
+        document.getElementById('out').textContent = JSON.stringify(out);
+    }, 1000);
+});
+</script>
+"""
+
+
+def layout_state(collapsed: bool) -> dict:
+    """Позиции шапки на широком экране — там расхождение и было заметно."""
+    page = render_chat()
+    head, sep, tail = page.rpartition("</body>")
+    assert sep, "в chat.html нет </body>"
+    query = "?collapse=1" if collapsed else ""
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "chat.html"
+        path.write_text(head + HEADER_PROBE + sep + tail, encoding="utf-8")
+        proc = subprocess.run(
+            [
+                find_chromium(),
+                "--headless=new",
+                "--no-sandbox",
+                "--allow-file-access-from-files",
+                "--window-size=1920,1050",
+                "--virtual-time-budget=4000",
+                "--dump-dom",
+                path.as_uri() + query,
+            ],
+            capture_output=True,
+            text=True,
+            timeout=90,
+        )
+    match = re.search(r'<pre id="out">(.*?)</pre>', proc.stdout, re.S)
+    if not match:
+        raise AssertionError(
+            f"проба шапки не отдала замеры:\n{proc.stdout[:800]}\n{proc.stderr[:800]}"
+        )
+    return json.loads(html_mod.unescape(match.group(1)))
+
+
+@unittest.skipUnless(CHAT.is_file(), "шаблон недоступен")
+@unittest.skipUnless(find_chromium(), "нет headless-браузера")
+class HeaderCenteredTests(unittest.TestCase):
+    """Название чата — по центру панели, кнопки по краям.
+
+    Раньше заголовок прижимался к кнопкам у левого края, а «Мышление» —
+    к правому: на 1920px между ними полторы тысячи пикселей, и шапка
+    читалась как две несвязанные детали.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.open_ = layout_state(collapsed=False)
+        cls.collapsed = layout_state(collapsed=True)
+
+    def assert_centered(self, state):
+        # Середина названия совпадает с серединой панели чата.
+        self.assertLessEqual(
+            abs(state["h2"]["mid"] - state["main"]["mid"]), 2,
+            "название не по центру панели",
+        )
+
+    def test_title_is_centered(self):
+        self.assert_centered(self.open_)
+
+    def test_title_stays_centered_with_sidebar_collapsed(self):
+        # Капсула возврата слева не должна сдвигать название.
+        self.assert_centered(self.collapsed)
+
+    def test_controls_stay_at_edges(self):
+        # Центр занимает только название: кнопки не заезжают под него.
+        for state in (self.open_, self.collapsed):
+            self.assertLessEqual(state["left"]["right"], state["h2"]["left"])
+            self.assertGreaterEqual(state["toolbar"]["left"], state["h2"]["right"])
+            self.assertLessEqual(state["toolbar"]["right"], state["main"]["right"])
+
+    def test_no_horizontal_overflow(self):
+        for state in (self.open_, self.collapsed):
+            client, scroll = state["doc"].split("/")
+            self.assertEqual(client, scroll, "шапка растянула страницу")
+
+    def test_no_js_errors(self):
+        self.assertEqual(self.open_["errs"], [])
+        self.assertEqual(self.collapsed["errs"], [])
+
+
 if __name__ == "__main__":
     unittest.main()
 
