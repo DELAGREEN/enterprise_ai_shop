@@ -79,21 +79,17 @@
        уводил бы из списка вместо выбора. */
     .sidebar-header { gap: 8px; }
     .sidebar-header h3 { flex: 1; }
-    /* Кнопки управления списком — одной группой справа от заголовка:
-       свернуть панель, поиск, режим выделения. Раньше «свернуть» и
-       «поиск» стояли в капсуле шапки чата и дублировали панель. */
-    .sidebar-actions {
-        display: inline-flex;
-        align-items: center;
-        gap: 6px;
-        flex: none;
-    }
-    .sidebar-header .ghost-btn {
-        height: 30px;
-        min-width: 30px;
-        padding: 0;
+    /* Кнопки управления списком — одной капсулой справа от заголовка, как
+       `.nav-pill` в шапке чата: свернуть, поиск, режим выделения. Раньше
+       «свернуть» и «поиск» стояли в шапке чата и дублировали панель.
+       Кнопки на 4px мельче, чем в шапке чата: шапка панели ниже. */
+    .sidebar-header .nav-pill { padding: 2px; gap: 1px; }
+    .sidebar-header .nav-pill .pill-btn {
+        width: 26px;
+        height: 26px;
         font-size: .95rem;
     }
+    .sidebar-header .nav-pill .pill-sep { height: 14px; }
 
     /* Чекбокс появляется только в режиме выделения: в обычном списке он
        отвлекал бы и отнимал ширину у названия. */
@@ -341,27 +337,16 @@
         margin: 0 2px;
     }
     /* ---------- Капсула нужна только при свёрнутом списке ----------
-       Пока панель чатов раскрыта, её действия стоят в шапке самой панели
-       (#sidebarToggle, #searchBtn, #selectModeBtn), а капсула в шапке чата
-       только дублирует их и отнимает ширину у заголовка. Поэтому при
+       Пока панель чатов раскрыта, её действия стоят в капсуле шапки самой
+       панели (#sidebarToggle, #searchBtn, #selectModeBtn), а капсула в шапке
+       чата только дублирует их и отнимает ширину у заголовка. Поэтому при
        раскрытом списке она скрыта.
        При свёрнутом — наоборот, видна: это единственный способ вернуть
        список, ведь кнопки внутри `.sidebar` при `display:none` недоступны.
-       Исключение — режим выделения: его включает кнопка в панели, но
-       капсулу в шапке он показывает (см. правило ниже) — «Новый чат»
-       остаётся под рукой, а действия списка стоят в самой панели рядом
-       с чекбоксами. */
+       Режим выделения капсулу не показывает: «Новый чат» посреди выбора
+       чатов для удаления только сбивает, а действия над выделением стоят
+       в самой панели, рядом с чекбоксами. */
     .chat-layout:not(.hide-sidebar) .chat-header .nav-pill { display: none; }
-    .chat-layout:not(.hide-sidebar) .sidebar.select-mode ~ .chat-main .nav-pill {
-        display: inline-flex;
-    }
-    /* Кнопка «показать список» нужна только в свёрнутом состоянии: при
-       раскрытой панели она скрыта вместе с разделителем, иначе капсула в
-       режиме выделения показывала бы возврат уже открытого списка. */
-    .chat-layout:not(.hide-sidebar) .nav-pill .pill-show,
-    .chat-layout:not(.hide-sidebar) .nav-pill .pill-show + .pill-sep {
-        display: none;
-    }
     .toolbar { display: flex; gap: 8px; align-items: center; }
     .messages { flex: 1; overflow-y: auto; padding: 16px; }
     .msg {
@@ -754,17 +739,19 @@
     <aside class="sidebar" id="sidebar">
         <div class="sidebar-header">
             <h3>Мои чаты</h3>
-            <div class="sidebar-actions" role="group" aria-label="Управление списком чатов">
-                <button type="button" class="ghost-btn" id="sidebarToggle"
+            <div class="nav-pill" role="group" aria-label="Управление списком чатов">
+                <button type="button" class="pill-btn" id="sidebarToggle"
                         title="Скрыть список чатов" aria-label="Скрыть список чатов"
                         aria-controls="sidebar" aria-expanded="true">
                     <span class="ico ico-panel"></span>
                 </button>
-                <button type="button" class="ghost-btn" id="searchBtn"
+                <span class="pill-sep" aria-hidden="true"></span>
+                <button type="button" class="pill-btn" id="searchBtn"
                         title="Поиск" aria-label="Поиск">
                     <span class="ico ico-search"></span>
                 </button>
-                <button type="button" class="ghost-btn" id="selectModeBtn"
+                <span class="pill-sep" aria-hidden="true"></span>
+                <button type="button" class="pill-btn" id="selectModeBtn"
                         title="Выделить несколько чатов" aria-label="Выделить несколько чатов"
                         aria-pressed="false">
                     <span class="ico ico-select"></span>
@@ -828,10 +815,10 @@
         <div class="chat-header">
             <div class="header-left">
                 <div class="nav-pill" role="group" aria-label="Управление чатом">
-                    {# Кнопка возврата списка: видна только при свёрнутой
-                       панели — пока она раскрыта, то же действие стоит в её
-                       шапке (#sidebarToggle). #}
-                    <button type="button" class="pill-btn pill-show" id="sidebarShowBtn"
+                    {# Кнопка возврата списка: капсула целиком видна только при
+                       свёрнутой панели (см. правило .chat-layout), поэтому
+                       подпись у кнопки постоянная. #}
+                    <button type="button" class="pill-btn" id="sidebarShowBtn"
                             title="Показать список чатов" aria-label="Показать список чатов"
                             aria-controls="sidebar" aria-expanded="true">
                         <span class="ico ico-panel"></span>
