@@ -834,9 +834,9 @@ function autosize() {
     const newH = Math.min(input.scrollHeight, MAX_H);
     input.style.height = newH + 'px';
     input.style.overflowY = input.scrollHeight > MAX_H ? 'auto' : 'hidden';
-    // Кнопка отправки стоит по низу поля: при выросшей textarea её надо
-    // сдвинуть, иначе она «висит» на уровне первой строки.
-    if (sendBtn) sendBtn.style.height = newH + 'px';
+    // Высоту кнопки не трогаем. Раньше здесь кнопке подставлялась высота
+    // textarea, и на длинном тексте круг 42×42 вытягивался в овал до MAX_H.
+    // Кнопку и так держит по низу `align-items: flex-end` у .input-row.
 }
 
 input.addEventListener('input', autosize);

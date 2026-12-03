@@ -393,10 +393,15 @@ class SendButtonTests(unittest.TestCase):
         body = body.split("async function", 1)[0]
         self.assertIn("refreshSendBtn()", body)
 
-    def test_button_grows_with_textarea(self):
+    def test_button_keeps_its_height(self):
+        # Раньше autosize() выставлял кнопке высоту textarea: на длинном
+        # тексте круг 42×42 вытягивался в овал. Кнопку по низу держит
+        # align-items: flex-end, высоту трогать не нужно.
         body = self.html.split("function autosize", 1)[1]
         body = body.split("\n}", 1)[0]
-        self.assertIn("sendBtn.style.height", body)
+        code = re.sub(r"//[^\n]*", "", body)  # в комментарии строка упомянута
+        self.assertNotIn("sendBtn.style.height", code)
+        self.assertIn("style.height = newH + 'px'", code)  # сама textarea растёт
 
 
 @unittest.skipUnless(CHAT.is_file(), "шаблон недоступен")
