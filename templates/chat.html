@@ -79,14 +79,11 @@
        уводил бы из списка вместо выбора. */
     .sidebar-header { gap: 8px; }
     .sidebar-header h3 { flex: 1; }
-    .sidebar-header .icon-btn {
-        padding: 5px 7px;
+    .sidebar-header .ghost-btn {
+        height: 30px;
+        min-width: 30px;
+        padding: 0;
         font-size: .95rem;
-        flex: none;
-    }
-    .sidebar.select-mode .sidebar-header .icon-btn {
-        background: var(--primary);
-        color: #fff;
     }
 
     /* Чекбокс появляется только в режиме выделения: в обычном списке он
@@ -238,12 +235,52 @@
         text-overflow: ellipsis;
         white-space: nowrap;
     }
-    .icon-btn {
-        padding: 6px 8px;
+    /* ---------- Кнопки-иконки в шапке и панели ----------
+       Тот же вид, что у кнопок в «таблетке» (.nav-pill .pill-btn): без
+       заливки, приглушённый цвет, скругление 999px, подсветка фоном при
+       наведении. Раньше здесь стоял класс `secondary`, и базовое правило
+       `button.secondary { background: var(--text-muted) }` заливало кнопку
+       серым — рядом с прозрачной «таблеткой» это выглядело чужеродно.
+       Состояние «включено» показываем атрибутом aria-pressed, а не
+       opacity: приглушённая кнопка читается как «недоступна». */
+    .ghost-btn {
+        height: 32px;
+        min-width: 32px;
+        padding: 0 9px;
         display: inline-flex;
         align-items: center;
         justify-content: center;
+        gap: 7px;
+        border: 1px solid transparent;
+        border-radius: 999px;
+        background: transparent;
+        color: var(--text-muted);
+        font-size: .875rem;
+        font-family: inherit;
+        line-height: 1;
+        cursor: pointer;
+        flex: none;
+        transition: background-color .15s, color .15s, border-color .15s;
     }
+    .ghost-btn:hover {
+        background: var(--surface-3);
+        color: var(--text-strong);
+        opacity: 1;
+    }
+    .ghost-btn:focus-visible {
+        outline: 2px solid var(--primary);
+        outline-offset: 1px;
+    }
+    .ghost-btn[aria-pressed="true"] {
+        background: var(--primary-soft);
+        border-color: transparent;
+        color: var(--primary-text);
+    }
+    .ghost-btn[aria-pressed="true"]:hover {
+        background: var(--primary-soft);
+        color: var(--primary-text);
+    }
+    .ghost-btn .ico { font-size: 1rem; }
 
     /* ---------- Капсула с кнопками управления ----------
        Как в DeepSeek: три иконки в одной «таблетке» с общей рамкой.
@@ -682,7 +719,7 @@
     <aside class="sidebar" id="sidebar">
         <div class="sidebar-header">
             <h3>Мои чаты</h3>
-            <button type="button" class="secondary icon-btn" id="selectModeBtn"
+            <button type="button" class="ghost-btn" id="selectModeBtn"
                     title="Выделить несколько чатов" aria-label="Выделить несколько чатов"
                     aria-pressed="false">
                 <span class="ico ico-select"></span>
@@ -768,7 +805,9 @@
                 <h2>{{ name }}</h2>
             </div>
             <div class="toolbar">
-                <button class="secondary" id="deepthinkBtn" title="Показать/скрыть мышление">
+                <button type="button" class="ghost-btn" id="deepthinkBtn"
+                        title="{{ 'Скрыть мышление' if show_thinking else 'Показать мышление' }}"
+                        aria-pressed="{{ 'true' if show_thinking else 'false' }}">
                     <span class="ico ico-brain"></span> Мышление
                 </button>
             </div>
@@ -1073,7 +1112,9 @@ function applyThinkingVisibility() {
     document.querySelectorAll('.thinking').forEach(el => {
         el.classList.toggle('hidden', !showThinking);
     });
-    deepthinkBtn.style.opacity = showThinking ? '1' : '0.5';
+    // Состояние кнопки — aria-pressed, а не opacity: полупрозрачная кнопка
+    // читается как «недоступна», хотя нажать её можно.
+    deepthinkBtn.setAttribute('aria-pressed', showThinking ? 'true' : 'false');
     deepthinkBtn.title = showThinking ? 'Скрыть мышление' : 'Показать мышление';
 }
 

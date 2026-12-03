@@ -26,7 +26,7 @@ ROOT = Path(__file__).resolve().parent.parent
 CHAT = ROOT / "templates" / "chat.html"
 
 
-def render_chat(chats=None) -> str:
+def render_chat(chats=None, show_thinking=False) -> str:
     ctx = {
         "flow_id": "flow-1",
         "chat": SimpleNamespace(id="chat-1"),
@@ -44,7 +44,7 @@ def render_chat(chats=None) -> str:
         "user": {"username": "admin"},
         "messages": [],
         "supports_files": False,
-        "show_thinking": False,
+        "show_thinking": show_thinking,
     }
     return templates.TemplateResponse("chat.html", ctx).body.decode()
 
@@ -346,6 +346,84 @@ class BulkSelectTests(unittest.TestCase):
 
     def test_delete_is_confirmed(self):
         self.assertIn("confirm(", self._handler())
+
+
+@unittest.skipUnless(CHAT.is_file(), "шаблон недоступен")
+class GhostButtonTests(unittest.TestCase):
+    """Кнопки-иконки в шапке и панели — в одном стиле с «таблеткой».
+
+    Референс — ``.nav-pill .pill-btn``: без заливки, приглушённый цвет,
+    скругление 999px, подсветка фоном при наведении. Раньше у кнопок стоял
+    класс ``secondary``, и базовое правило из base.html
+    (``button.secondary { background: var(--text-muted) }``) заливало их
+    серым. Состояние «включено» показывает ``aria-pressed``, а не opacity:
+    полупрозрачная кнопка читается как «недоступна».
+    """
+
+    def setUp(self):
+        self.html = render_chat()
+
+    def block(self) -> str:
+        # Именно `.ghost-btn {` в начале селектора: `.sidebar-header .ghost-btn`
+        # содержит ту же подстроку и шёл в разметке раньше.
+        match = re.search(r"(?m)^    \.ghost-btn \{.*?\n    \}", self.html, re.S)
+        self.assertIsNotNone(match, "нет правила .ghost-btn")
+        return match.group(0)
+
+    def button_tag(self, btn_id: str) -> str:
+        pos = self.html.find(f'id="{btn_id}"')
+        self.assertGreater(pos, 0, f"нет кнопки {btn_id}")
+        tag = self.html[self.html.rfind("<button", 0, pos):]
+        return tag[:tag.find(">") + 1]
+
+    def test_both_buttons_share_the_class(self):
+        for btn_id in ("selectModeBtn", "deepthinkBtn"):
+            self.assertIn('class="ghost-btn"', self.button_tag(btn_id), btn_id)
+
+    def test_secondary_fill_is_gone(self):
+        # Заливка `button.secondary` перебивала «таблетку» серым фоном.
+        for btn_id in ("selectModeBtn", "deepthinkBtn"):
+            self.assertNotIn("secondary", self.button_tag(btn_id), btn_id)
+
+    def test_style_matches_pill(self):
+        css = self.block()
+        self.assertIn("background: transparent", css)
+        self.assertIn("color: var(--text-muted)", css)
+        self.assertIn("border-radius: 999px", css)
+        self.assertIn("background: var(--surface-3)", self.html.split(
+            ".ghost-btn:hover", 1)[1].split("}", 1)[0])
+
+    def test_focus_is_visible(self):
+        self.assertIn(".ghost-btn:focus-visible", self.html)
+
+    def test_state_uses_aria_pressed(self):
+        css = self.html.split('.ghost-btn[aria-pressed="true"]', 1)[1]
+        self.assertIn("background: var(--primary-soft)", css.split("}", 1)[0])
+
+    def test_thinking_button_renders_state_on_load(self):
+        # show_thinking=True в контексте — кнопка сразу в нажатом виде,
+        # без мигания после applyThinkingVisibility().
+        html = render_chat(show_thinking=True)
+        pos = html.find('id="deepthinkBtn"')
+        tag = html[html.rfind("<button", 0, pos):]
+        self.assertIn('aria-pressed="true"', tag[:tag.find(">") + 1])
+
+    def test_thinking_button_is_off_by_default(self):
+        self.assertIn('aria-pressed="false"', self.button_tag("deepthinkBtn"))
+
+    def test_thinking_state_comes_from_template(self):
+        base = CHAT.read_text(encoding="utf-8")
+        start = base.find('id="deepthinkBtn"')
+        tag = base[start - 200:start + 300]
+        self.assertIn("show_thinking else 'false'", tag)
+
+    def test_opacity_hack_is_gone(self):
+        self.assertNotIn("deepthinkBtn.style.opacity", self.html)
+
+    def test_state_is_toggled_in_js(self):
+        body = self.html.split("function applyThinkingVisibility", 1)[1]
+        body = body.split("\n}", 1)[0]
+        self.assertIn("aria-pressed", body)
 
 
 @unittest.skipUnless(CHAT.is_file(), "шаблон недоступен")
