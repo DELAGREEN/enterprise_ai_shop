@@ -877,6 +877,140 @@ class HeaderCenteredTests(unittest.TestCase):
         self.assertEqual(self.collapsed["errs"], [])
 
 
+NEW_CHAT_PROBE = """<pre id="out"></pre>
+<script>
+window.__errs = [];
+window.addEventListener('error', function (e) { window.__errs.push(String(e.message)); });
+document.addEventListener('DOMContentLoaded', function () {
+    setTimeout(function () {
+        var layout = document.querySelector('.chat-layout');
+        var out = {errs: window.__errs};
+
+        // Сворачиваем список — так его видит человек, нажимающий «Новый чат»
+        // в капсуле шапки (при раскрытом списке кнопки там нет).
+        document.getElementById('sidebarToggle').click();
+        out.collapsedBefore = layout.classList.contains('hide-sidebar');
+        out.pillBefore = getComputedStyle(
+            document.querySelector('.chat-header .nav-pill')).display !== 'none';
+
+        // На сервер не уходим: в file:// его нет. fetch висит, submit
+        // подменён — проверяем только то, что успело случиться до перехода.
+        window.fetch = function () { return new Promise(function () {}); };
+        HTMLFormElement.prototype.submit = function () {};
+        document.getElementById('newChatForm')
+            .dispatchEvent(new Event('submit', {bubbles: true, cancelable: true}));
+
+        out.collapsedAfter = layout.classList.contains('hide-sidebar');
+        out.sidebarVisible = document.getElementById('sidebar').offsetWidth > 0;
+        out.mainWidth = Math.round(document.querySelector('.chat-main').getBoundingClientRect().width);
+        try {
+            out.stored = localStorage.getItem('chat.sidebar.hidden');
+        } catch (e) {
+            out.stored = 'n/a';
+        }
+        out.errs = window.__errs;
+        document.getElementById('out').textContent = JSON.stringify(out);
+    }, 800);
+});
+</script>
+"""
+
+
+def new_chat_state() -> dict:
+    page = render_chat()
+    head, sep, tail = page.rpartition("</body>")
+    assert sep, "в chat.html нет </body>"
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "chat.html"
+        path.write_text(head + NEW_CHAT_PROBE + sep + tail, encoding="utf-8")
+        proc = subprocess.run(
+            [
+                find_chromium(),
+                "--headless=new",
+                "--no-sandbox",
+                "--allow-file-access-from-files",
+                "--window-size=1400,900",
+                "--virtual-time-budget=4000",
+                "--dump-dom",
+                path.as_uri(),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=90,
+        )
+    match = re.search(r'<pre id="out">(.*?)</pre>', proc.stdout, re.S)
+    if not match:
+        raise AssertionError(
+            f"проба нового чата не отдала состояние:\n{proc.stdout[:800]}\n{proc.stderr[:800]}"
+        )
+    return json.loads(html_mod.unescape(match.group(1)))
+
+
+@unittest.skipUnless(CHAT.is_file(), "шаблон недоступен")
+class NewChatRevealsSidebarRulesTests(unittest.TestCase):
+    """Создание чата обязано показать список — иначе нового чата не видно."""
+
+    def setUp(self):
+        self.html = render_chat()
+
+    def handler(self) -> str:
+        start = self.html.find("document.querySelectorAll('form.new-chat-form')")
+        self.assertGreater(start, 0, "нет обработчика форм нового чата")
+        return self.html[start:self.html.find("\n});", start)]
+
+    def test_both_new_chat_forms_go_through_one_handler(self):
+        # Кнопок две: в панели и в капсуле шапки.
+        self.assertIn("form.new-chat-form", self.html)
+        self.assertIn("revealSidebar();", self.handler())
+
+    def test_reveal_runs_before_redirect(self):
+        # Панель возвращается до запроса: если fetch не сработает и форма
+        # уйдёт обычным submit'ом, список всё равно будет раскрыт.
+        handler = self.handler()
+        self.assertLess(
+            handler.find("revealSidebar()"),
+            handler.find("createChatAndGo("),
+            "панель показывается уже после создания чата",
+        )
+
+    def test_state_survives_redirect(self):
+        body = self.html.split("function revealSidebar()", 1)[1].split("\n}", 1)[0]
+        self.assertIn("localStorage.setItem(SIDEBAR_KEY, '0')", body)
+        self.assertIn("applySidebarState(false)", body)
+
+    def test_reveal_checks_layout(self):
+        # Та же страховка, что и у переключателя: панель не должна оставить
+        # основной области нулевую ширину.
+        body = self.html.split("function revealSidebar()", 1)[1].split("\n}", 1)[0]
+        self.assertIn("ensureLayoutUsable();", body)
+
+
+@unittest.skipUnless(CHAT.is_file(), "шаблон недоступен")
+@unittest.skipUnless(find_chromium(), "нет headless-браузера")
+class NewChatRevealsSidebarBehaviourTests(unittest.TestCase):
+    """Реальный браузер: свернули список, создали чат — список на месте."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.state = new_chat_state()
+
+    def test_form_was_opened_from_collapsed_sidebar(self):
+        # Иначе проверка ниже ничего не доказывает.
+        self.assertTrue(self.state["collapsedBefore"])
+        self.assertTrue(self.state["pillBefore"], "кнопки не было в шапке")
+
+    def test_sidebar_is_visible_after_create(self):
+        self.assertFalse(self.state["collapsedAfter"])
+        self.assertTrue(self.state["sidebarVisible"], "список остался скрытым")
+        self.assertGreater(self.state["mainWidth"], 0)
+
+    def test_choice_is_saved_for_the_new_page(self):
+        self.assertEqual(self.state["stored"], "0")
+
+    def test_no_js_errors(self):
+        self.assertEqual(self.state["errs"], [])
+
+
 if __name__ == "__main__":
     unittest.main()
 

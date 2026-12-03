@@ -1218,7 +1218,13 @@ async function createChatAndGo(form, button, event) {
 document.querySelectorAll('form.new-chat-form').forEach(form => {
     const button = form.querySelector('button[type="submit"]');
     if (!button) return;
-    form.addEventListener('submit', ev => createChatAndGo(form, button, ev));
+    form.addEventListener('submit', ev => {
+        // Новый чат должен быть виден в списке. Кнопка в капсуле шапки
+        // появляется только при свёрнутой панели — без этого чат создавался
+        // в скрытом списке, и со стороны выглядело, будто ничего не вышло.
+        revealSidebar();
+        createChatAndGo(form, button, ev);
+    });
 });
 
 /* ---------- Сворачивание списка чатов ----------
@@ -1277,6 +1283,20 @@ function toggleSidebar() {
     try {
         localStorage.setItem(SIDEBAR_KEY, sidebarHidden ? '1' : '0');
     } catch (e) { /* ignore */ }
+}
+
+/* Создание чата возвращает список. Кнопка «Новый чат» в капсуле шапки
+   видна только при свёрнутой панели, и без этого новый чат появлялся в
+   скрытом списке — со стороны выглядело, будто ничего не произошло.
+   Состояние пишем сразу в localStorage: страница уходит на новый чат по
+   302, и признак, снятый только в DOM, перехода бы не пережил. */
+function revealSidebar() {
+    sidebarHidden = false;
+    applySidebarState(false);
+    ensureLayoutUsable();
+    try {
+        localStorage.setItem(SIDEBAR_KEY, '0');
+    } catch (e) { /* приватный режим */ }
 }
 
 if (sidebarToggle) {
