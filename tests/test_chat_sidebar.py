@@ -385,20 +385,39 @@ class GhostButtonTests(unittest.TestCase):
         for btn_id in ("selectModeBtn", "deepthinkBtn"):
             self.assertNotIn("secondary", self.button_tag(btn_id), btn_id)
 
-    def test_style_matches_pill(self):
+    def test_buttons_are_outlined(self):
+        # Прозрачную иконку без рамки не отличить от подписи: каждая кнопка
+        # должна выглядеть как самостоятельная капсула, как «Новый чат».
         css = self.block()
-        self.assertIn("background: transparent", css)
-        self.assertIn("color: var(--text-muted)", css)
+        self.assertIn("border: 1px solid var(--border)", css)
+        self.assertIn("background: var(--surface)", css)
         self.assertIn("border-radius: 999px", css)
-        self.assertIn("background: var(--surface-3)", self.html.split(
-            ".ghost-btn:hover", 1)[1].split("}", 1)[0])
+        self.assertNotIn("background: transparent", css)
+
+    def test_outline_matches_new_chat_button(self):
+        # Один и тот же набор значений, что у кнопки «Новый чат».
+        new_chat = re.search(
+            r"(?m)^    \.new-chat-btn \{.*?\n    \}", self.html, re.S
+        ).group(0)
+        for decl in ("border: 1px solid var(--border)",
+                     "border-radius: 999px",
+                     "background: var(--surface)"):
+            self.assertIn(decl, new_chat, f"нет «{decl}» у .new-chat-btn")
+            self.assertIn(decl, self.block(), f"нет «{decl}» у .ghost-btn")
+
+    def test_hover_darkens_the_outline(self):
+        hover = self.html.split(".ghost-btn:hover", 1)[1].split("}", 1)[0]
+        self.assertIn("background: var(--surface-3)", hover)
+        self.assertIn("border-color: var(--border-strong)", hover)
 
     def test_focus_is_visible(self):
         self.assertIn(".ghost-btn:focus-visible", self.html)
 
     def test_state_uses_aria_pressed(self):
         css = self.html.split('.ghost-btn[aria-pressed="true"]', 1)[1]
-        self.assertIn("background: var(--primary-soft)", css.split("}", 1)[0])
+        body = css.split("}", 1)[0]
+        self.assertIn("background: var(--primary-soft)", body)
+        self.assertIn("color: var(--primary-text)", body)
 
     def test_thinking_button_renders_state_on_load(self):
         # show_thinking=True в контексте — кнопка сразу в нажатом виде,
