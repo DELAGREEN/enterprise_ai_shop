@@ -236,11 +236,12 @@
         white-space: nowrap;
     }
     /* ---------- Кнопки-иконки в шапке и панели ----------
-       Тот же вид, что у кнопок в «таблетке» (.nav-pill .pill-btn): без
-       заливки, приглушённый цвет, скругление 999px, подсветка фоном при
-       наведении. Раньше здесь стоял класс `secondary`, и базовое правило
-       `button.secondary { background: var(--text-muted) }` заливало кнопку
-       серым — рядом с прозрачной «таблеткой» это выглядело чужеродно.
+       Вид — как у «Нового чата» и у капсулы с тремя кнопками: рамка
+       `--border`, фон `--surface`, скругление 999px. Раньше кнопки были
+       прозрачными (как .pill-btn внутри общей капсулы), но поодиночке
+       прозрачная иконка не читается как кнопка — без рамки её не отличить
+       от подписи. Класс `secondary` тоже убран: базовое правило
+       `button.secondary` заливало их серым.
        Состояние «включено» показываем атрибутом aria-pressed, а не
        opacity: приглушённая кнопка читается как «недоступна». */
     .ghost-btn {
@@ -251,9 +252,9 @@
         align-items: center;
         justify-content: center;
         gap: 7px;
-        border: 1px solid transparent;
+        border: 1px solid var(--border);
         border-radius: 999px;
-        background: transparent;
+        background: var(--surface);
         color: var(--text-muted);
         font-size: .875rem;
         font-family: inherit;
@@ -264,6 +265,7 @@
     }
     .ghost-btn:hover {
         background: var(--surface-3);
+        border-color: var(--border-strong);
         color: var(--text-strong);
         opacity: 1;
     }
@@ -273,11 +275,12 @@
     }
     .ghost-btn[aria-pressed="true"] {
         background: var(--primary-soft);
-        border-color: transparent;
+        border-color: var(--primary);
         color: var(--primary-text);
     }
     .ghost-btn[aria-pressed="true"]:hover {
         background: var(--primary-soft);
+        border-color: var(--primary);
         color: var(--primary-text);
     }
     .ghost-btn .ico { font-size: 1rem; }
