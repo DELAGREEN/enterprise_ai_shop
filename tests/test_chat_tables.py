@@ -79,6 +79,36 @@ def embed_css() -> str:
     })
 
 
+def admin_page(rows=None) -> str:
+    """Полная страница журнала — с настоящими стилями и разметкой записи."""
+    rows = rows if rows is not None else [
+        SimpleNamespace(
+            id=1, user_id="ivanov", flow_id="9aa2b58e-b49b", chat_title="Двутавр",
+            action="send", created_at=None, original_question=None,
+            question="Укажите $I_x$",
+            thinking=None,
+            answer="Момент инерции: 1840 см$^4$",
+            replaced_answer=None,
+        )
+    ]
+    ctx = {
+        "user": {"username": "admin"},
+        "active_menu": "history",
+        "rows": rows,
+        "users": ["ivanov"],
+        "flow_ids": ["flow-1"],
+        "filters": {"user": "", "from": "", "to": "", "flow": "", "sort": "desc"},
+        "page": 1, "per_page": 50, "pages": 1, "total": len(rows), "cfg_tz": 3,
+        "stats": {"min_dt": None, "max_dt": None, "total_all": len(rows)},
+        "sizes": {"log": 1, "messages": 1, "chats": 1, "publications": 1, "total": 4},
+    }
+    return templates.TemplateResponse("admin_history.html", ctx).body.decode()
+
+
+def admin_css() -> str:
+    return "\n".join(re.findall(r"<style>(.*?)</style>", admin_page(), re.S))
+
+
 
 def wide_table(columns: int = WIDE_COLUMNS) -> str:
     head = "".join(f"<th>Колонка {i} с длинным заголовком</th>" for i in range(columns))
@@ -151,6 +181,83 @@ def measure(css: str, width: int) -> dict:
         )
     return json.loads(html_mod.unescape(match.group(1)))
 
+ADMIN_PROBE = """<template id="wide-tpl">{wide}</template>
+<script>
+(function () {{
+    // Журнал сам перерисовывает .log-md из data-raw, поэтому исходник
+    // убираем — иначе таблица из пробы будет затёрта.
+    document.querySelectorAll('.log-md').forEach(function (el) {{
+        el.removeAttribute('data-raw');
+    }});
+    function run() {{
+        var md = document.querySelector('.log-md');
+        if (!md) {{ document.title = 'PROBE: нет .log-md'; return; }}
+        md.innerHTML = document.getElementById('wide-tpl').innerHTML;
+        var t = md.querySelector('table');
+        var row = md.closest('.log-row');
+        var card = md.closest('.card');
+        function box(e) {{
+            var r = e.getBoundingClientRect();
+            return {{w: Math.round(r.width), left: Math.round(r.left), right: Math.round(r.right)}};
+        }}
+        var out = {{
+            card: {{client: card.clientWidth, scroll: card.scrollWidth}},
+            row: box(row),
+            md: box(md),
+            mdScroll: md.scrollWidth,
+            table: box(t),
+            tableScroll: t.scrollWidth,
+            doc: document.documentElement.scrollWidth
+        }};
+        var pre = document.createElement('pre');
+        pre.id = 'out';
+        pre.textContent = JSON.stringify(out);
+        document.body.appendChild(pre);
+    }}
+    if (document.readyState === 'loading') {{
+        document.addEventListener('DOMContentLoaded', run);
+    }} else {{
+        run();
+    }}
+}})();
+</script>
+"""
+
+
+def measure_admin(width: int) -> dict:
+    """Замер на настоящей странице журнала: разметка и стили из шаблонов."""
+    page = admin_page()
+    script = ADMIN_PROBE.format(wide=wide_table())
+    head, sep, tail = page.rpartition("</body>")
+    if not sep:
+        raise AssertionError("в admin_history.html нет </body>")
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "admin.html"
+        path.write_text(head + script + sep + tail, encoding="utf-8")
+        proc = subprocess.run(
+            [
+                find_chromium(),
+                "--headless=new",
+                "--no-sandbox",
+                "--allow-file-access-from-files",
+                f"--window-size={width},900",
+                "--virtual-time-budget=4000",
+                "--dump-dom",
+                path.as_uri(),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=90,
+        )
+    match = re.search(r'<pre id="out">(.*?)</pre>', proc.stdout, re.S)
+    if not match:
+        raise AssertionError(
+            f"проба журнала не отдала замеры:\n{proc.stdout[:800]}\n{proc.stderr[:800]}"
+        )
+    return json.loads(html_mod.unescape(match.group(1)))
+
+
+
 
 class WideTableRulesTests(unittest.TestCase):
     """Правила есть во всех трёх шаблонах, где показываются ответы модели."""
@@ -179,7 +286,14 @@ class WideTableRulesTests(unittest.TestCase):
     def test_admin_log_table_scrolls_inside(self):
         # В журнале админки тот же рендер: таблица обязана прокручиваться
         # внутри записи, а не растягивать страницу.
-        self.assert_scroll_rule(ADMIN.read_text(encoding="utf-8"), ".log-md table")
+        self.assert_scroll_rule(admin_css(), ".log-md table")
+
+    def test_admin_record_shrinks_to_card(self):
+        # .log-pair — грид, у элементов min-width:auto: без minmax(0, 1fr)
+        # строка растягивалась по таблице и прокручивался весь список.
+        css = admin_css()
+        self.assertIn("grid-template-columns: minmax(0, 1fr)", css)
+        self.assertIn(".log-pair > .log-think { min-width: 0; }", css)
 
 
 @unittest.skipUnless(find_chromium(), "нет headless-браузера для поведенческого теста")
@@ -245,6 +359,51 @@ class WideTableLayoutTests(unittest.TestCase):
         m = self.embed
         self.assertLessEqual(m["wideTable"]["right"], m["wideMsg"]["right"] + 1)
         self.assertGreater(m["wideTableScroll"], m["wideTable"]["w"])
+
+
+@unittest.skipUnless(find_chromium(), "нет headless-браузера для поведенческого теста")
+class AdminTableLayoutTests(unittest.TestCase):
+    """Замер настоящей страницы журнала: таблица целиком доступна админу."""
+
+    WIDTH = 1400
+
+    @classmethod
+    def setUpClass(cls):
+        cls.m = measure_admin(cls.WIDTH)
+
+    def test_no_horizontal_overflow(self):
+        # Было: прокручивался весь список (.card 3431 при 1321), а вместе с
+        # ним уезжали заголовок записи и остальной текст.
+        m = self.m
+        self.assertLessEqual(
+            m["card"]["scroll"], m["card"]["client"] + 1,
+            "список записей прокручивается по горизонтали",
+        )
+        self.assertLessEqual(m["doc"], self.WIDTH + 1, "страница шире окна")
+
+    def test_record_fits_card(self):
+        m = self.m
+        self.assertLessEqual(
+            m["md"]["w"], m["card"]["client"] + 1,
+            "запись с таблицей шире карточки — грид не даёт ей сжаться",
+        )
+
+    def test_table_stays_inside_record(self):
+        m = self.m
+        self.assertLessEqual(
+            m["table"]["right"], m["md"]["right"] + 1,
+            "правый край таблицы вышел за облако ответа",
+        )
+        self.assertGreaterEqual(m["table"]["left"], m["md"]["left"] - 1)
+
+    def test_wide_table_is_scrollable(self):
+        # Весь контент доступен: колонки не смяты, таблица прокручивается.
+        m = self.m
+        self.assertGreater(
+            m["tableScroll"], m["table"]["w"],
+            "таблица не прокручивается — часть колонок недоступна админу",
+        )
+
 
 
 if __name__ == "__main__":

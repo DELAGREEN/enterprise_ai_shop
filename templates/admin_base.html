@@ -95,11 +95,18 @@
         font-size: .82rem; color: var(--text-muted); margin-bottom: 8px;
     }
     .log-head b { color: var(--text-strong); font-weight: 600; }
-    .log-pair { display: grid; grid-template-columns: 1fr; gap: 8px; }
+    /* Запись журнала — грид-элемент, а у грид-элементов min-width:auto:
+       широкая таблица в ответе растягивала колонку по содержимому, и
+       прокручивался весь список (max-width:100% у таблицы считался уже
+       от раздутой ширины). minmax(0, 1fr) + min-width:0 разрешают
+       записи сжиматься до ширины карточки — тогда таблица упирается в
+       неё и прокручивается внутри себя (см. .log-md table). */
+    .log-pair { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
     .log-q, .log-a {
         padding: 10px 12px; border-radius: 8px; font-size: .92rem;
-        white-space: pre-wrap; word-wrap: break-word;
+        white-space: pre-wrap; word-wrap: break-word; min-width: 0;
     }
+    .log-pair > .log-think { min-width: 0; }
     .log-q { background: var(--primary-soft); }
     .log-a { background: var(--surface-3); }
     .log-think {
