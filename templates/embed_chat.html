@@ -85,6 +85,35 @@
         .msg pre { background: var(--code-bg); color: var(--code-text); padding: 8px; border-radius: 6px; overflow-x: auto; font-size: .85em; }
         .msg code { background: var(--inline-code-bg); padding: 1px 4px; border-radius: 4px; font-size: .9em; }
         .msg pre code { background: transparent; padding: 0; }
+
+        /* ---------- Таблицы из ответов ----------
+           Модель отвечает таблицами из ГОСТ, а у двутавров их 15+ колонок. В пузыре
+           шириной 85% такая таблица не помещалась и выезжала за его фон, растягивая
+           всю переписку по горизонтали. Скроллим не страницу, а саму таблицу:
+           display:block снимает с неё обязанность ужимать колонки до ширины пузыря,
+           max-width держит габарит, overflow даёт горизонтальную прокрутку.
+           width:max-content перебивает глобальное table{width:100%} — иначе
+           узкая таблица растягивалась бы на всю ширину и выглядела полупустой.
+           В виджете, который вставляют на чужой сайт, :has понимают Chrome 105+,
+           Safari 15.4+; в остальных сообщение останется в 85% с прокруткой. */
+        .msg table {
+            display: block;
+            width: max-content;
+            max-width: 100%;
+            overflow-x: auto;
+            border-collapse: collapse;
+            margin: .5em 0;
+            font-size: .9em;
+        }
+        .msg th, .msg td {
+            border: 1px solid var(--border);
+            padding: 4px 8px;
+            text-align: left;
+            vertical-align: top;
+            max-width: 28em;
+        }
+        .msg th { background: var(--surface-2); }
+        .msg:has(table) { max-width: 100%; }
         /* Формулы (KaTeX): см. комментарий в chat.html. */
         .msg .katex { font-size: 1.05em; }
         .msg .katex-display { margin: 0; }
