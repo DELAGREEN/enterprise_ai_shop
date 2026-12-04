@@ -102,7 +102,7 @@
         top: 10px;
         z-index: 2;
     }
-    .sidebar.select-mode .chat-item { padding-left: 34px; }
+    .sidebar.select-mode .chat-item .link { padding-left: 34px; }
     .sidebar.select-mode .chat-item .actions { display: none; }
     .sidebar.select-mode .chat-item .link { cursor: pointer; }
     .chat-item .pick input {
@@ -168,15 +168,30 @@
         opacity: 1;
     }
     .chats-list { flex: 1; overflow-y: auto; padding: 6px; }
+
+    /* ---------- Строка списка чатов ----------
+       Слева название и дата, справа — вертикальная полоса действий:
+       «переименовать» сверху, «удалить» снизу, между ними разделитель,
+       от текста полосу отделяет вертикальная линия.
+
+       Раньше две кнопки висели поверх строки в правом верхнем углу и
+       появлялись только по наведению: на длинном названии они перекрывали
+       текст, а про «удалить» можно было узнать, лишь случайно проведя
+       мышью. Теперь полоса занимает своё место в сетке — при наведении
+       ничего не сдвигается и не перекрывается.
+
+       Сетка, а не flex: ссылка забирает остаток ширины (minmax(0, 1fr)
+       не даёт длинному слову раздуть колонку), у полосы ширина
+       фиксированная. */
     .chat-item {
-        padding: 10px;
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        align-items: stretch;
         border-radius: 8px;
-        cursor: pointer;
-        display: flex;
-        flex-direction: column;
-        gap: 4px;
         margin-bottom: 4px;
         position: relative;
+        overflow: hidden;              /* подсветка кнопок не вылезает за скругление */
+        cursor: pointer;
         transition: background .15s;
     }
     .chat-item:hover { background: var(--surface-3); }
@@ -189,25 +204,58 @@
     }
     .chat-item .date { font-size: .72rem; color: var(--text-muted); margin-top: 2px; }
     .chat-item .link {
+        padding: 10px;
         cursor: pointer;
         display: block;
         text-decoration: none;
         color: inherit;
-        flex: 1;
         min-width: 0;
     }
+
+    /* Полоса действий. Иконки приглушены, пока строка не в фокусе: две
+       контрастные кнопки на каждой строке превращали список в частокол.
+       Внутри полосы кнопки делят высоту пополам, между ними тонкая линия. */
     .chat-item .actions {
-        display: none;
-        gap: 4px;
-        position: absolute;
-        top: 6px;
-        right: 6px;
+        display: grid;
+        grid-template-rows: 1fr 1fr;
+        width: 34px;
+        border-left: 1px solid var(--border);
+        margin: 6px 0;                 /* линия не упирается в скругления */
     }
-    .chat-item:hover .actions { display: flex; }
     .chat-item .actions button {
-        padding: 2px 6px;
-        font-size: .75rem;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 0;
+        margin: 0;
+        border: 0;
+        border-radius: 0;
+        background: transparent;
+        color: var(--text-strong);
+        font-size: 1.05rem;
         line-height: 1;
+        cursor: pointer;
+        opacity: .55;
+        transition: opacity .15s, background-color .15s, color .15s;
+    }
+    .chat-item .actions button + button { border-top: 1px solid var(--border); }
+    .chat-item:hover .actions button,
+    .chat-item.active .actions button { opacity: 1; }
+    .chat-item .actions button:focus-visible {
+        opacity: 1;
+        outline: 2px solid var(--primary);
+        outline-offset: -2px;
+    }
+    /* Цвет — единственное, что отличает «изменить» от «удалить»; фон
+       подсвечиваем своим, а не primary-soft: на активной строке он совпал
+       бы с фоном самой строки. */
+    .chat-item .actions .btn-rename:hover {
+        color: var(--primary);
+        background: var(--surface);
+    }
+    .chat-item .actions .btn-delete:hover {
+        color: var(--danger-text);
+        background: var(--danger-soft);
     }
 
     /* Main chat */
@@ -797,10 +845,12 @@
                     <div class="date">{{ c.created_at | localtime }}</div>
                 </a>
                 <div class="actions">
-                    <button class="secondary btn-rename" title="Переименовать">
+                    <button type="button" class="btn-rename"
+                            title="Переименовать" aria-label="Переименовать чат «{{ c.title }}»">
                         <span class="ico ico-pencil"></span>
                     </button>
-                    <button class="danger btn-delete" title="Удалить">
+                    <button type="button" class="btn-delete"
+                            title="Удалить" aria-label="Удалить чат «{{ c.title }}»">
                         <span class="ico ico-trash"></span>
                     </button>
                 </div>
