@@ -42,6 +42,44 @@
         font-weight: 600;
         text-transform: lowercase;
     }
+    .log-badge.err {
+        background: var(--danger-soft, #fee2e2);
+        color: var(--danger-text, #b91c1c);
+    }
+
+    /* ---------- Сбой генерации ----------
+       Пользователю показывается короткое «что-то пошло не так», а здесь,
+       в журнале, лежит полное описание: traceback Langflow с путями и
+       текстом исключения. Свёрнуто по умолчанию — простыня на несколько
+       экранов мешает читать остальные записи, но разбирать инцидент без
+       неё невозможно. */
+    .log-err {
+        margin-top: 8px;
+        border-left: 3px solid var(--danger-text, #b91c1c);
+        background: var(--danger-soft, #fee2e2);
+        border-radius: 6px;
+        padding: 8px 10px;
+    }
+    .log-err > b { color: var(--danger-text, #b91c1c); }
+    .log-err summary {
+        cursor: pointer;
+        font-size: .8rem;
+        color: var(--danger-text, #b91c1c);
+        margin: 4px 0;
+    }
+    .log-err pre {
+        margin: 6px 0 0;
+        padding: 8px;
+        background: var(--surface-2);
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        font-size: .75rem;
+        line-height: 1.4;
+        white-space: pre-wrap;
+        word-break: break-word;
+        max-height: 420px;
+        overflow: auto;
+    }
 
     /* ---------- Разметка сообщений ----------
        Вопросы и ответы хранятся как markdown (модель отвечает списками,
@@ -211,7 +249,7 @@
                     {% endif %}
                     {% if r.action and r.action != 'send' %}
                         <span class="log-badge" title="Попытка генерации, отличная от обычной отправки">
-                            {% if r.action == 'regenerate' %}перегенерация{% else %}{{ r.action }}{% endif %}
+                            {% if r.action == 'regenerate' %}перегенерация{% elif r.action == 'retry' %}повтор после ошибки{% else %}{{ r.action }}{% endif %}
                         </span>
                     {% endif %}
                     <span><span class="ico ico-clock"></span> {{ r.created_at | localtime }}</span>
@@ -225,11 +263,23 @@
                     {% if r.thinking %}
                         <div class="log-think"><b>Мышление:</b><div class="log-md" data-raw="{{ r.thinking }}">{{ r.thinking }}</div></div>
                     {% endif %}
-                    <div class="log-a"><b>Ответ:</b><div class="log-md" data-raw="{{ r.answer or '' }}">{{ r.answer or '—' }}</div></div>
+                    <div class="log-a"><b>Ответ:</b><div class="log-md" data-raw="{{ r.answer or '' }}">{{ r.answer or ('— ответа нет, попытка с ошибкой' if r.error else '—') }}</div></div>
                     {% if r.replaced_answer %}
                         <div class="log-a muted"><b>Заменённый ответ:</b><div class="log-md" data-raw="{{ r.replaced_answer }}">{{ r.replaced_answer }}</div></div>
                     {% endif %}
                 </div>
+                {% if r.error %}
+                    {# Полный traceback Langflow: пользователю он не показывается,
+                       администратору нужен для разбора инцидента. #}
+                    <div class="log-err">
+                        <b>Ошибка генерации.</b> Пользователь увидел короткое сообщение,
+                        подробности ниже.
+                        <details>
+                            <summary>Показать описание сбоя ({{ r.error|length }} симв.)</summary>
+                            <pre>{{ r.error }}</pre>
+                        </details>
+                    </div>
+                {% endif %}
             </div>
         {% endfor %}
     {% endif %}

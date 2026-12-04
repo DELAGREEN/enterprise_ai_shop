@@ -1,5 +1,7 @@
+import ast
 import logging
 import re
+import traceback
 import httpx
 import config
 import time 
@@ -406,6 +408,9 @@ class LangflowClient:
                             r.status_code,
                             body[:500],
                         )
+                        # Тело ответа — администратору: там может быть
+                        # причина отказа, а пользователю хватит кода.
+                        yield ("error_detail", f"HTTP {r.status_code}: {body[:4000]!r}")
                         yield ("error", f"Langflow вернул ошибку {r.status_code}")
                         return
 
@@ -429,11 +434,18 @@ class LangflowClient:
                             if text:
                                 yield ("final", text)
                         elif name == "error":
-                            yield ("error", str(data.get("error") or data))
+                            message, details = extract_stream_error(data)
+                            # Подробности — до короткого текста: поток
+                            # читается до конца только после события error,
+                            # поэтому traceback обязан уйти раньше.
+                            if details and details != message:
+                                yield ("error_detail", details)
+                            yield ("error", message)
                         elif name == "end":
                             return
         except httpx.HTTPError as e:
             logger.exception("Ошибка потока Langflow %s: %s", flow_id, e)
+            yield ("error_detail", traceback.format_exc())
             yield ("error", "Langflow недоступен")
 
     async def delete_session(self, session_id: str) -> None:
@@ -965,6 +977,90 @@ def extract_output_text(data) -> str:
                 return str(data[key])
         return str(data)
     return str(data)
+
+
+_SHORT_ERROR_LIMIT = 200
+
+
+def _short_error(text: str) -> str:
+    """Однострочное сообщение об ошибке разумной длины."""
+    line = " ".join(str(text or "").split())
+    if len(line) > _SHORT_ERROR_LIMIT:
+        line = line[: _SHORT_ERROR_LIMIT - 1].rstrip() + "…"
+    return line
+
+
+def _error_contents(payload: dict) -> list[dict]:
+    """Блоки ``content_blocks[*].contents`` из сообщения об ошибке Langflow."""
+    contents: list[dict] = []
+    for block in payload.get("content_blocks") or []:
+        if not isinstance(block, dict):
+            continue
+        for item in block.get("contents") or []:
+            if isinstance(item, dict):
+                contents.append(item)
+    return contents
+
+
+def extract_stream_error(data) -> tuple[str, str]:
+    """Разбирает ошибку потока Langflow на ``(короткий текст, подробности)``.
+
+    Langflow присылает ошибку целым объектом сообщения, сериализованным в
+    строку: короткий текст в ``data.text``, а полный traceback — в
+    ``data.content_blocks[].contents[].traceback``. Раньше в чат уходил
+    ``str()`` всего объекта: около 11 КБ питоновского repr с путями,
+    именами внутренних хостов и структурой установки. Пользователю это
+    читать бессмысленно, а показывать — тем более.
+
+    Короткий текст уходит пользователю (после перевода в человеческий вид),
+    подробности — администратору в журнал ``llm_request_log``.
+    """
+    payload = data
+    if isinstance(payload, str):
+        try:
+            parsed = ast.literal_eval(payload.strip())
+        except (ValueError, SyntaxError, MemoryError):
+            parsed = None
+        if isinstance(parsed, dict):
+            payload = parsed
+
+    if not isinstance(payload, dict):
+        text = str(data or "").strip()
+        return _short_error(text), text
+
+    # Внешний слой — объект события, сообщение лежит в его ``data``.
+    inner = payload.get("data")
+    if not isinstance(inner, dict):
+        inner = payload
+
+    contents = _error_contents(inner) or _error_contents(payload)
+
+    details_parts: list[str] = []
+    for item in contents:
+        trace = item.get("traceback")
+        if trace:
+            details_parts.append(str(trace).rstrip())
+
+    short = ""
+    for source in (inner, payload):
+        for key in ("text", "error", "message", "reason"):
+            value = source.get(key)
+            if isinstance(value, str) and value.strip():
+                short = value
+                break
+        if short:
+            break
+    if not short:
+        for item in contents:
+            reason = item.get("reason")
+            if reason:
+                short = str(reason)
+                break
+
+    # ``reason`` приходит в markdown: ``**ValueError** - **Details: …**``.
+    short = _short_error(short.replace("**", ""))
+    details = "\n\n".join(details_parts) or short
+    return short, details
 
 
 def extract_error_text(data) -> str:

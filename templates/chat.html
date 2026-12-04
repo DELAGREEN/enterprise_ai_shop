@@ -587,6 +587,7 @@
         gap: 8px;
         flex-wrap: wrap;
     }
+    .chat-error > span { min-width: 0; word-break: break-word; }
     .retry-btn {
         background: var(--primary);
         color: white;
@@ -1307,9 +1308,9 @@ if (sidebarShowBtn) {
 }
 
 /* ---------- Утилиты ---------- */
-function escapeHtml(s) {
-    return s.replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-}
+/* Экранирование для ошибок больше не нужно: текст ставится через
+   textContent, а не в innerHTML. Разметку ответов модели строит
+   mdToHtml/mdToHtmlSafe из static/js/markdown-math.js. */
 function scrollBottom() {
     messagesEl.scrollTop = messagesEl.scrollHeight;
 }
@@ -1331,37 +1332,62 @@ function appendUserMessage(text) {
 /* ---------- Отправка ---------- */
 let lastUserMessageText = '';
 
-function renderLoadingBotBubble() {
-    const botDiv = document.createElement('div');
-    botDiv.className = 'msg bot';
-    botDiv.dataset.role = 'assistant';
+/* Что показать, если сервер прислал что-то невнятное: пустоту, HTML или
+   простыню. Раньше сюда попадал repr ошибки Langflow на 11 КБ — с путями,
+   именами внутренних хостов и структурой установки. Пользователю это не
+   нужно: подробности лежат в журнале и видны администратору. */
+const ERROR_FALLBACK_TEXT = 'Упс, что-то пошло не так. Попробуйте ещё раз.';
+const ERROR_TEXT_LIMIT = 240;
+
+function humanErrorText(message) {
+    const text = String(message || '').replace(/\s+/g, ' ').trim();
+    if (!text || text.length > ERROR_TEXT_LIMIT) return ERROR_FALLBACK_TEXT;
+    return text;
+}
+
+function showLoadingIn(botDiv) {
     botDiv.innerHTML = `
         <div class="loading-indicator">
             <span class="loading-dot"></span>
             <span>Генерация ответа…</span>
         </div>
     `;
-    messagesEl.appendChild(botDiv);
+    return botDiv;
+}
+
+function renderLoadingBotBubble() {
+    const botDiv = document.createElement('div');
+    botDiv.className = 'msg bot';
+    botDiv.dataset.role = 'assistant';
+    messagesEl.appendChild(showLoadingIn(botDiv));
     scrollBottom();
     return botDiv;
 }
 
-function renderBotError(botDiv, message, retryText) {
+/* Ошибка генерации. onRetry — функция, которая повторит именно этот запрос
+   (стрим, резервный путь или перегенерацию): раньше кнопка вызывала
+   form.requestSubmit(), а обработчик формы читает поле ввода — оно пустое,
+   поэтому нажатие не отправляло ничего. */
+function renderBotError(botDiv, message, onRetry) {
     botDiv.innerHTML = '';
+    botDiv.dataset.role = 'assistant';
+
     const err = document.createElement('div');
     err.className = 'chat-error';
-    err.innerHTML = '<span>' + escapeHtml(message) + '</span>';
 
-    const retryTextValue = retryText || lastUserMessageText;
-    // Файлы после отправки очищены, поэтому без текста повторять нечего
-    if (retryTextValue) {
+    const text = document.createElement('span');
+    text.textContent = humanErrorText(message);
+    err.appendChild(text);
+
+    if (typeof onRetry === 'function') {
         const retryBtn = document.createElement('button');
         retryBtn.type = 'button';
         retryBtn.textContent = 'Повторить';
         retryBtn.className = 'retry-btn';
         retryBtn.addEventListener('click', () => {
-            lastUserMessageText = retryTextValue;
-            form.requestSubmit();
+            retryBtn.disabled = true;
+            err.remove();
+            onRetry();
         });
         err.appendChild(retryBtn);
     }
@@ -1438,6 +1464,15 @@ async function generateInto(botDiv, url, payload, retryText) {
     let contentEl = null;
     let gotAnswer = false;
 
+    /* Повтор после ошибки — тот же запрос к тому же адресу, но с пометкой
+       retry: сервер запишет попытку в журнал (action='retry') и не добавит
+       вопрос в историю второй раз. Пузырь переиспользуем: сообщение
+       пользователя уже висит в переписке, дублировать его не нужно. */
+    const retry = () => {
+        showLoadingIn(botDiv);
+        generateInto(botDiv, url, Object.assign({}, payload, {retry: true}), retryText);
+    };
+
     const dropLoading = () => {
         const el = botDiv.querySelector('.loading-indicator');
         if (el) el.remove();
@@ -1487,7 +1522,7 @@ async function generateInto(botDiv, url, payload, retryText) {
                 el.dataset.raw = d.text;
                 el.innerHTML = mdToHtml(d.text);
             } else if (ev === 'error') {
-                renderBotError(botDiv, d.error || 'Ошибка flow. Попробуйте ещё раз.', retryText);
+                renderBotError(botDiv, d.error, retry);
             } else if (ev === 'done') {
                 const th = (d.thinking || '').trim();
                 if (th) {
@@ -1509,27 +1544,33 @@ async function generateInto(botDiv, url, payload, retryText) {
         });
     } catch (err) {
         if (!started) return false;
-        renderBotError(botDiv, 'Ошибка flow. Попробуйте ещё раз.', retryText);
+        renderBotError(botDiv, '', retry);
     }
     scrollBottom();
     return true;
 }
 
-/* Резервный путь: обычный запрос без стриминга */
-async function submitChatMessageFallback(text) {
+/* Резервный путь: обычный запрос без стриминга.
+   `retry` — это повтор после ошибки: вопрос уже сохранён прошлой попыткой,
+   поэтому сервер не добавит его в историю второй раз. */
+async function submitChatMessageFallback(text, retry) {
     const botDiv = renderLoadingBotBubble();
+
+    const tryAgain = () => {
+        botDiv.remove();
+        submitChatMessageFallback(text, true);
+    };
 
     try {
         const res = await fetch(`/chat/${flowId}/${chatId}/send`, {
             method: 'POST',
             headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({message: text})
+            body: JSON.stringify(retry ? {message: text, retry: true} : {message: text})
         });
 
         const data = await res.json();
         if (!res.ok || data.status === 'error') {
-            const message = data && data.error ? data.error : 'Ошибка flow. Попробуйте ещё раз.';
-            renderBotError(botDiv, message, text);
+            renderBotError(botDiv, data && data.error, tryAgain);
             return;
         }
 
@@ -1550,7 +1591,7 @@ async function submitChatMessageFallback(text) {
 
         updateActiveChatTitle(data.title);
     } catch (err) {
-        renderBotError(botDiv, 'Ошибка flow. Попробуйте ещё раз.', text);
+        renderBotError(botDiv, '', tryAgain);
     }
     scrollBottom();
 }

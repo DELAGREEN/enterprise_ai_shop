@@ -233,6 +233,18 @@ function renderMd(el, raw) { el.innerHTML = raw ? mdToHtml(raw) : ''; }
 document.querySelectorAll('.msg .content').forEach(el => renderMd(el, el.dataset.raw || ''));
 document.querySelectorAll('.msg .tb').forEach(el => renderMd(el, el.dataset.raw || ''));
 
+/* Текст сбоя для пользователя. Сервер присылает короткое объяснение
+   («сервер генерации недоступен»), но подстраховаться нужно и здесь: в
+   виджет не должен попасть ни traceback, ни длинная простыня. */
+const ERROR_FALLBACK_TEXT = 'Упс, что-то пошло не так. Попробуйте ещё раз.';
+const ERROR_TEXT_LIMIT = 240;
+
+function errText(message) {
+    const text = String(message || '').replace(/\s+/g, ' ').trim();
+    if (!text || text.length > ERROR_TEXT_LIMIT) return ERROR_FALLBACK_TEXT;
+    return text;
+}
+
 function applyThinkingVisibility() {
     document.querySelectorAll('.thinking').forEach(el => el.classList.toggle('visible', showThinking));
     thinkToggle.textContent = showThinking ? 'Скрыть мышление' : 'Показать мышление';
@@ -390,7 +402,11 @@ form.addEventListener('submit', async (e) => {
                 el.dataset.raw = d.text || '';
                 el.innerHTML = mdToHtml(d.text || '');
             } else if (ev === 'error') {
-                botDiv.innerHTML = '<span style="color:var(--danger-text);">Ошибка: ' + (d.error || 'flow') + '</span>';
+                botDiv.innerHTML = '';
+                const e = document.createElement('span');
+                e.style.color = 'var(--danger-text)';
+                e.textContent = errText(d.error);
+                botDiv.appendChild(e);
             }
             messagesEl.scrollTop = messagesEl.scrollHeight;
         });
@@ -401,7 +417,11 @@ form.addEventListener('submit', async (e) => {
             await sendFallback(text);
             return;
         }
-        botDiv.innerHTML = '<span style="color:var(--danger-text);">Ошибка: ' + err.message + '</span>';
+        botDiv.innerHTML = '';
+        const e = document.createElement('span');
+        e.style.color = 'var(--danger-text)';
+        e.textContent = errText(err.message);
+        botDiv.appendChild(e);
     } finally {
         sendBtn.disabled = false;
     }
@@ -434,7 +454,11 @@ async function sendFallback(text) {
         c.innerHTML = mdToHtml(data.text || '');
         botDiv.appendChild(c);
     } catch (err) {
-        botDiv.innerHTML = '<span style="color:var(--danger-text);">Ошибка: ' + err.message + '</span>';
+        botDiv.innerHTML = '';
+        const e = document.createElement('span');
+        e.style.color = 'var(--danger-text)';
+        e.textContent = errText(err.message);
+        botDiv.appendChild(e);
     }
     messagesEl.scrollTop = messagesEl.scrollHeight;
 }

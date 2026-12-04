@@ -120,6 +120,9 @@ MIGRATIONS = [
     " NOT NULL DEFAULT 'send'",
     "ALTER TABLE llm_request_log ADD COLUMN IF NOT EXISTS original_question TEXT",
     "ALTER TABLE llm_request_log ADD COLUMN IF NOT EXISTS replaced_answer TEXT",
+    # Полное описание сбоя для администратора. Пользователь видит короткий
+    # текст, а traceback Langflow нужен при разборе инцидента.
+    "ALTER TABLE llm_request_log ADD COLUMN IF NOT EXISTS error TEXT",
     "CREATE INDEX IF NOT EXISTS ix_llm_request_log_action"
     " ON llm_request_log (action)",
     # Картинки из документов. Ключ — sha256 содержимого: повторный ингест

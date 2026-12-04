@@ -1,4 +1,5 @@
 import logging
+import traceback
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -17,13 +18,14 @@ from database import AsyncSessionLocal, get_db
 from embed_auth import validate_embed_token
 from langflow_client import (
     LangflowClient,
+    extract_error_text,
     extract_output_text,
     parse_thinking,
     prefer_full_answer,
 )
 from models import Chat, ChatMessage, FlowPublication, LLMRequestLog, User, UserGroup
 from session import MAX_AGE, SESSION_COOKIE, create_session
-from streaming import iter_flow_events, sse_pack
+from streaming import iter_flow_events, sse_pack, user_error_text
 from templating import templates
 
 from datetime import datetime
@@ -222,6 +224,24 @@ async def embed_chat_send(
         history_messages=config.CHAT_HISTORY_MESSAGES,
     )
     raw = extract_output_text(data)
+    failed = isinstance(data, dict) and data.get("error")
+    if failed or str(raw or "").lower().startswith("ошибка langflow:"):
+        # Сбой генерации: в виджет — короткая причина, в журнал — подробности.
+        detail = extract_error_text(data) or str(raw or "")
+        logger.warning("Langflow failed for embed chat %s/%s: %s", flow_id, chat_id, detail)
+        db.add(LLMRequestLog(
+            user_id=payload.u, flow_id=flow_id, chat_id=chat.id,
+            chat_title=chat.title, question=text_in, answer="", error=detail,
+        ))
+        chat.updated_at = datetime.utcnow()
+        await db.commit()
+        return {
+            "text": user_error_text(detail),
+            "thinking": "",
+            "status": "error",
+            "retryable": True,
+        }
+
     answer, thinking = parse_thinking(raw)
 
     db.add(ChatMessage(
@@ -248,10 +268,15 @@ async def _save_embed_stream_result(
     question: str,
     answer: str | None,
     thinking: str,
+    *,
+    error: str | None = None,
 ) -> None:
     """Сохраняет вопрос и ответ embed-чата после завершения потока.
 
     ``answer is None`` — поток не дал ответа: сохраняем только вопрос.
+
+    ``error`` — полное описание сбоя для администратора (traceback Langflow).
+    В виджет оно не попадает: там пользователь видит короткое сообщение.
     """
     async with AsyncSessionLocal() as session:
         chat = await session.get(Chat, chat_id)
@@ -273,17 +298,20 @@ async def _save_embed_stream_result(
                     thinking=thinking or None,
                 )
             )
-            session.add(
-                LLMRequestLog(
-                    user_id=username,
-                    flow_id=flow_id,
-                    chat_id=chat_id,
-                    chat_title=title,
-                    question=question,
-                    answer=answer,
-                    thinking=thinking or None,
-                )
+
+        # Журнал пишем и при неудаче: попытка генерации — уже событие.
+        session.add(
+            LLMRequestLog(
+                user_id=username,
+                flow_id=flow_id,
+                chat_id=chat_id,
+                chat_title=title,
+                question=question,
+                answer=answer or "",
+                thinking=thinking or None,
+                error=error,
             )
+        )
 
         await session.commit()
 
@@ -330,6 +358,7 @@ async def embed_chat_send_stream(
         answer_parts: list[str] = []
         final_text = ""
         failed = ""
+        failed_detail = ""
 
         try:
             async for kind, chunk in iter_flow_events(
@@ -352,11 +381,16 @@ async def embed_chat_send_stream(
                 elif kind == "error":
                     failed = chunk
                     continue
+                elif kind == "error_detail":
+                    # Подробности — только в журнал администратору.
+                    failed_detail = chunk
+                    continue
 
                 yield sse_pack(kind, {"text": chunk})
         except Exception as exc:  # noqa: BLE001
             logger.exception("Ошибка стрима embed-чата %s/%s: %s", flow_id, chat_id, exc)
-            failed = failed or "Ошибка flow. Попробуйте ещё раз."
+            failed_detail = failed_detail or traceback.format_exc()
+            failed = failed or f"{type(exc).__name__}: {exc}"
 
         answer = "".join(answer_parts).strip()
         thinking = "".join(thinking_parts).strip()
@@ -376,13 +410,23 @@ async def embed_chat_send_stream(
             )
             try:
                 await _save_embed_stream_result(
-                    chat_id, flow_id, username, title, text_in, None, ""
+                    chat_id,
+                    flow_id,
+                    username,
+                    title,
+                    text_in,
+                    None,
+                    "",
+                    error=failed_detail or failed or None,
                 )
             except Exception:  # noqa: BLE001
                 logger.exception("Не удалось сохранить вопрос embed-чата %s", chat_id)
             yield sse_pack(
                 "error",
-                {"error": failed or "Ошибка flow. Попробуйте ещё раз.", "retryable": True},
+                {
+                    "error": user_error_text(failed_detail or failed),
+                    "retryable": True,
+                },
             )
             return
 

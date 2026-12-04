@@ -152,6 +152,10 @@ class LLMRequestLog(Base):
     # Ответ модели, который был в чате до перегенерации. Нужен, чтобы при
     # разборе инцидента видеть, что именно заменили.
     replaced_answer = Column(Text, nullable=True)
+    # Полное описание сбоя (traceback Langflow или текст исключения), если
+    # попытка закончилась ошибкой. Пользователю оно не показывается: в чате
+    # он видит короткое «что-то пошло не так», а разбирается администратор.
+    error = Column(Text, nullable=True)
 
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)
 

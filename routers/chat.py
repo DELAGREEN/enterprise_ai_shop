@@ -1,4 +1,5 @@
 import logging
+import traceback
 import uuid
 from datetime import datetime
 
@@ -19,13 +20,14 @@ import uploads
 from database import AsyncSessionLocal, get_db
 from langflow_client import (
     LangflowClient,
+    extract_error_text,
     extract_output_text,
     parse_thinking,
     prefer_full_answer,
 )
 from models import Chat, ChatMessage, FlowPublication, LLMRequestLog, ProcessingJob
 from session import get_current_user
-from streaming import iter_flow_events, sse_pack
+from streaming import iter_flow_events, sse_pack, user_error_text
 from templating import templates
 
 logger = logging.getLogger(__name__)
@@ -88,6 +90,23 @@ async def _get_chat_or_404(
     if not chat:
         raise HTTPException(status_code=404, detail="Чат не найден")
     return chat
+
+
+async def _question_already_saved(db: AsyncSession, chat_id: str, text: str) -> bool:
+    """Последнее сообщение чата — уже этот вопрос?
+
+    Нужно для повтора после ошибки. Неудачная попытка сохраняет вопрос в
+    историю (``answer=None``), поэтому повтор, добавивший его снова, оставил
+    бы в чате два одинаковых вопроса подряд.
+    """
+    result = await db.execute(
+        select(ChatMessage.role, ChatMessage.content)
+        .where(ChatMessage.chat_id == chat_id)
+        .order_by(ChatMessage.id.desc())
+        .limit(1)
+    )
+    last = result.first()
+    return bool(last) and last[0] == "user" and (last[1] or "").strip() == text
 
 
 # ---------- routes ----------
@@ -186,6 +205,10 @@ async def chat_page(
 
 class MessagePayload(BaseModel):
     message: str
+    # Повтор после ошибки. Отличается от обычной отправки только журналом
+    # (action='retry') и тем, что вопрос не дублируется в истории чата:
+    # неудачная попытка уже сохранила его.
+    retry: bool = False
 
 
 @router.post("/chat/{flow_id}/{chat_id}/send")
@@ -211,8 +234,11 @@ async def chat_send(
         first_line = text_in.split("\n")[0].strip()
         chat.title = (first_line[:60] or "Новый чат")
 
-    # Сохраняем сообщение пользователя
-    db.add(ChatMessage(chat_id=chat.id, role="user", content=text_in))
+    # Сохраняем сообщение пользователя. При повторе после ошибки оно уже
+    # лежит в истории — второй раз не добавляем.
+    retry = payload.retry and await _question_already_saved(db, chat.id, text_in)
+    if not retry:
+        db.add(ChatMessage(chat_id=chat.id, role="user", content=text_in))
     chat.updated_at = datetime.utcnow()
 
     # Вызываем Langflow. session_id = chat.id → переписка хранится в Langflow
@@ -228,9 +254,23 @@ async def chat_send(
 
     if not data or isinstance(data, dict) and "error" in data:
         logger.warning("Langflow failed for chat %s/%s: %s", flow_id, chat_id, data)
+        detail = extract_error_text(data) or str(data or "")
+        db.add(
+            LLMRequestLog(
+                user_id=user["username"],
+                flow_id=flow_id,
+                chat_id=chat.id,
+                chat_title=chat.title,
+                question=text_in,
+                answer="",
+                action="retry" if payload.retry else "send",
+                error=detail,
+            )
+        )
+        await db.commit()
         return {
             "status": "error",
-            "error": "Ошибка flow. Попробуйте ещё раз.",
+            "error": user_error_text(detail),
             "retryable": True,
             "title": chat.title,
         }
@@ -238,9 +278,22 @@ async def chat_send(
     raw_text = extract_output_text(data)
     if not raw_text or str(raw_text).lower().startswith("ошибка langflow:"):
         logger.warning("Langflow returned no usable text for chat %s/%s", flow_id, chat_id)
+        db.add(
+            LLMRequestLog(
+                user_id=user["username"],
+                flow_id=flow_id,
+                chat_id=chat.id,
+                chat_title=chat.title,
+                question=text_in,
+                answer="",
+                action="retry" if payload.retry else "send",
+                error=str(raw_text or data or ""),
+            )
+        )
+        await db.commit()
         return {
             "status": "error",
-            "error": "Ошибка flow. Попробуйте ещё раз.",
+            "error": user_error_text(str(raw_text or "")),
             "retryable": True,
             "title": chat.title,
         }
@@ -288,6 +341,7 @@ async def _save_stream_result(
     action: str = "send",
     original_question: str | None = None,
     replaced_answer: str | None = None,
+    error: str | None = None,
     question_already_saved: bool = False,
 ) -> None:
     """Сохраняет вопрос и ответ после завершения потока.
@@ -305,6 +359,10 @@ async def _save_stream_result(
     перегенерация после правки или повтор после ошибки. Журнал append-only,
     поэтому каждая попытка генерации остаётся в нём навсегда — это и есть
     требование корпоративной безопасности «писать любые попытки».
+
+    ``error`` — полное описание сбоя для администратора (traceback Langflow
+    или текст исключения). В чат оно не попадает: пользователь видит
+    короткое сообщение, а разбирается по журналу администратор.
     """
     async with AsyncSessionLocal() as session:
         chat = await session.get(Chat, chat_id)
@@ -341,6 +399,7 @@ async def _save_stream_result(
                 action=action,
                 original_question=original_question,
                 replaced_answer=replaced_answer,
+                error=error,
             )
         )
 
@@ -373,6 +432,7 @@ def _stream_response(
         answer_parts: list[str] = []
         final_text = ""
         failed = ""
+        failed_detail = ""
 
         try:
             async for kind, chunk in iter_flow_events(
@@ -396,11 +456,16 @@ def _stream_response(
                 elif kind == "error":
                     failed = chunk
                     continue
+                elif kind == "error_detail":
+                    # Полное описание сбоя — только в журнал администратору.
+                    failed_detail = chunk
+                    continue
 
                 yield sse_pack(kind, {"text": chunk})
         except Exception as exc:  # noqa: BLE001
             logger.exception("Ошибка стрима чата %s/%s: %s", flow_id, chat_id, exc)
-            failed = failed or "Ошибка flow. Попробуйте ещё раз."
+            failed_detail = failed_detail or traceback.format_exc()
+            failed = failed or f"{type(exc).__name__}: {exc}"
 
         answer = "".join(answer_parts).strip()
         thinking = "".join(thinking_parts).strip()
@@ -430,13 +495,26 @@ def _stream_response(
             )
             try:
                 await _save_stream_result(
-                    chat_id, flow_id, username, title, text_in, None, "", **save_kwargs
+                    chat_id,
+                    flow_id,
+                    username,
+                    title,
+                    text_in,
+                    None,
+                    "",
+                    error=failed_detail or failed or None,
+                    **save_kwargs,
                 )
             except Exception:  # noqa: BLE001
                 logger.exception("Не удалось сохранить вопрос чата %s", chat_id)
+            # Пользователю — короткая причина, без traceback и внутренних
+            # имён: подробности лежат в журнале администратора.
             yield sse_pack(
                 "error",
-                {"error": failed or "Ошибка flow. Попробуйте ещё раз.", "retryable": True},
+                {
+                    "error": user_error_text(failed_detail or failed),
+                    "retryable": True,
+                },
             )
             return
 
@@ -485,12 +563,18 @@ async def chat_send_stream(
     if title == "Новый чат":
         title = text_in.split("\n")[0].strip()[:60] or "Новый чат"
 
+    # Повтор после ошибки: вопрос уже сохранён неудачной попыткой, поэтому
+    # в истории чата он не дублируется, а в журнале помечается action='retry'.
+    retry = payload.retry and await _question_already_saved(db, chat_id, text_in)
+
     return _stream_response(
         flow_id=flow_id,
         chat_id=chat_id,
         text_in=text_in,
         username=user["username"],
         title=title,
+        action="retry" if payload.retry else "send",
+        question_already_saved=retry,
     )
 
 
