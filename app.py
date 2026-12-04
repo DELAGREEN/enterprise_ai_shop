@@ -139,6 +139,41 @@ MIGRATIONS = [
     " data BYTEA NOT NULL,"
     " created_at TIMESTAMP NOT NULL DEFAULT NOW()"
     ")",
+    # Разовое восстановление журнала. До этой правки загрузка файлов писала
+    # строку без error, и в истории чатов у неудачной обработки было видно
+    # только «ответа нет» — так и потерялся сбой «Token id … out of
+    # vocabulary». Условие error IS NULL делает запрос идемпотентным: новые
+    # строки приложение пишет само, повторно мы их не трогаем.
+    "UPDATE llm_request_log l"
+    " SET error = m.error"
+    " FROM ("
+    "   SELECT DISTINCT ON (l2.id) l2.id AS log_id, j.error"
+    "   FROM llm_request_log l2"
+    "   JOIN processing_jobs j"
+    "     ON j.chat_id = l2.chat_id"
+    "    AND j.status IN ('failed', 'timeout')"
+    "    AND j.error IS NOT NULL"
+    "    AND j.created_at BETWEEN l2.created_at - INTERVAL '2 hours'"
+    "                         AND l2.created_at + INTERVAL '2 hours'"
+    "   WHERE l2.error IS NULL"
+    "     AND (l2.answer IS NULL OR l2.answer = '')"
+    "   ORDER BY l2.id, ABS(EXTRACT(EPOCH FROM (j.created_at - l2.created_at)))"
+    " ) m"
+    " WHERE l.id = m.log_id",
+    # Сообщения-ошибки, записанные до этой правки, содержат технический текст
+    # (пути, тексты исключений). Пользователю они бесполезны, поэтому меняем
+    # их на короткое объяснение. Условие «начинается с ⚠️ + текст ошибки»
+    # делает запрос идемпотентным: после замены совпадения уже нет, а
+    # настоящие ответы модели не начинаются с ⚠️.
+    "UPDATE chat_messages m"
+    " SET content = '⚠️ Не удалось обработать файл. Попробуйте ещё раз "
+    "или обратитесь к администратору.'"
+    " FROM processing_jobs j"
+    " WHERE j.chat_id = m.chat_id"
+    "   AND m.role = 'assistant'"
+    "   AND j.error IS NOT NULL"
+    "   AND length(m.content) < 2000"
+    "   AND left(m.content, 200) = '⚠️ ' || left(j.error, 197)",
 ]
 
 DEFAULT_GROUPS = [

@@ -190,16 +190,45 @@ class SaveJobHistoryTests(unittest.TestCase):
         self.assertFalse(asyncio.run(save_job_history(db, job)))
         self.assertEqual(db.added, [])
 
-    def test_failed_job_stores_error_message(self):
+    def test_failed_job_stores_short_message_and_full_error_in_log(self):
+        # Пользователь не должен читать технический текст ошибки, но
+        # администратор обязан найти её в журнале: именно этого не хватало,
+        # когда сбой эмбеддингов не дошёл до истории чатов.
         db = FakeDb(Chat(id="chat-1", flow_id="flow-1", user_id="u", title="t"))
         job = self._job(status="timeout", result=None)
-        job.error = "Таймаут при обращении к внешнему сервису"
+        job.error = "Таймаут при обращении к внешнему сервису (детали: ReadTimeout)"
 
         self.assertTrue(asyncio.run(save_job_history(db, job)))
 
-        message = db.added[0]
+        message, log = db.added
         self.assertEqual(message.role, "assistant")
-        self.assertIn("Таймаут", message.content)
+        self.assertIn("Сервис обработки файлов недоступен", message.content)
+        self.assertNotIn("ReadTimeout", message.content)
+
+        self.assertIsInstance(log, LLMRequestLog)
+        self.assertEqual(log.error, job.error)
+        self.assertIsNone(log.answer)
+
+    def test_technical_error_is_not_shown_to_user(self):
+        db = FakeDb(Chat(id="chat-1", flow_id="flow-1", user_id="u", title="t"))
+        job = self._job(status="failed", result=None)
+        job.error = "Token id 53429 is out of vocabulary"
+
+        asyncio.run(save_job_history(db, job))
+
+        message, log = db.added
+        self.assertNotIn("Token id", message.content)
+        self.assertIn("Не удалось обработать файл", message.content)
+        self.assertIn("Token id 53429", log.error)
+
+    def test_successful_job_has_no_error_in_log(self):
+        db = FakeDb(Chat(id="chat-1", flow_id="flow-1", user_id="u", title="t"))
+        job = self._job()
+
+        asyncio.run(save_job_history(db, job))
+
+        _, log = db.added
+        self.assertIsNone(log.error)
 
     def test_question_falls_back_to_file_names(self):
         db = FakeDb(Chat(id="chat-1", flow_id="flow-1", user_id="u", title="t"))

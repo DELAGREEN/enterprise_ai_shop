@@ -27,6 +27,7 @@ USER_ERROR_UNAVAILABLE = "Сервер генерации недоступен. 
 # ещё раз» сию секунду — честнее сказать, что сервер недоступен.
 _UNAVAILABLE_MARKERS = (
     "недоступен",
+    "не удалось подключиться",
     "connection refused",
     "connection reset",
     "connection error",
@@ -37,22 +38,32 @@ _UNAVAILABLE_MARKERS = (
     "nodename nor servname",
     "timed out",
     "timeout",
+    "таймаут",
     "502",
     "503",
     "504",
 )
 
 
-def user_error_text(detail: str) -> str:
+def user_error_text(
+    detail: str,
+    *,
+    unavailable: str = USER_ERROR_UNAVAILABLE,
+    default: str = USER_ERROR_DEFAULT,
+) -> str:
     """Короткое объяснение сбоя для пользователя по тексту ошибки.
 
     Пользователю не показываем ни traceback, ни текст исключения: только
     понятную причину. Администратор видит полные подробности в журнале.
+
+    ``unavailable``/``default`` — что сказать в двух случаях: сервис не
+    отвечает или упало что-то другое. Загрузка файлов подставляет свои
+    формулировки: там падает не генерация, а обработка документа.
     """
     low = (detail or "").lower()
     if any(marker in low for marker in _UNAVAILABLE_MARKERS):
-        return USER_ERROR_UNAVAILABLE
-    return USER_ERROR_DEFAULT
+        return unavailable
+    return default
 
 
 async def iter_flow_events(

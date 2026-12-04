@@ -2171,7 +2171,10 @@ function watchJob(jobId, botDiv, status) {
                 content.innerHTML = mdToHtml(job.result || 'Файлы обработаны.');
                 botDiv.appendChild(content);
             } else {
-                renderBotError(botDiv, 'Ошибка обработки: ' + (job.error || job.status), null);
+                // user_error — короткое объяснение от сервера; полный текст
+                // (error) с путями и текстом исключения пользователю не
+                // показываем, он лежит в журнале для администратора.
+                renderBotError(botDiv, job.user_error || '', null);
             }
             scrollBottom();
         } catch (e) {
@@ -2238,7 +2241,7 @@ async function submitWithFiles(files, text) {
             activeItem.querySelector('.title').textContent = data.chat_title;
         }
     } catch (err) {
-        renderBotError(botDiv, 'Ошибка загрузки файлов: ' + err.message, null);
+        renderBotError(botDiv, '', null);
         return;
     }
 

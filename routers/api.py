@@ -17,13 +17,26 @@ from access import can_user_access_flow
 from api_auth import authenticate_api
 import config
 from database import get_db
-from langflow_client import LangflowClient, extract_output_text, parse_thinking
+from langflow_client import (
+    LangflowClient,
+    extract_error_text,
+    extract_output_text,
+    parse_thinking,
+)
 from models import Chat, ChatMessage, Integration, LLMRequestLog
 from session import get_current_user
+from streaming import user_error_text
 from templating import templates
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/v1", tags=["api"])
+
+# Что вернуть клиенту интеграции при сбое генерации. Подробности (traceback,
+# имена внутренних хостов) остаются в журнале llm_request_log.error.
+_API_ERROR = (
+    "Не удалось получить ответ от агента. Повторите запрос или обратитесь "
+    "к администратору."
+)
 
 
 # ═══════════════════════════════════════════════════════════
@@ -225,6 +238,30 @@ async def chat_send(
         history_messages=config.CHAT_HISTORY_MESSAGES,
     )
     raw = extract_output_text(data)
+    failed = isinstance(data, dict) and data.get("error")
+    if failed or str(raw or "").lower().startswith("ошибка langflow:"):
+        # Сбой генерации. Раньше он попадал в ответ как обычный текст
+        # («Ошибка Langflow: …»), в журнал не писался вовсе, и в истории
+        # чатов не оставалось следов. Теперь подробности — в журнал,
+        # клиенту — короткая причина и код 502.
+        detail = extract_error_text(data) or str(raw or "")
+        logger.warning("Langflow failed for API chat %s/%s: %s", flow_id, chat.id, detail)
+        db.add(LLMRequestLog(
+            user_id=user["username"],
+            flow_id=flow_id,
+            chat_id=chat.id,
+            chat_title=chat.title,
+            question=payload.message,
+            answer="",
+            error=detail,
+        ))
+        chat.updated_at = datetime.utcnow()
+        await db.commit()
+        raise HTTPException(
+            status_code=502,
+            detail=user_error_text(detail, default=_API_ERROR),
+        )
+
     answer, thinking = parse_thinking(raw)
 
     # Сохранить ответ

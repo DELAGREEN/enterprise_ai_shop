@@ -17,6 +17,7 @@ import uploads
 from langflow_client import LangflowClient, extract_error_text, extract_output_text
 from models import Chat, ChatMessage, LLMRequestLog, ProcessingJob
 from session import get_current_user
+from streaming import user_error_text
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api")
@@ -66,7 +67,35 @@ _ERROR_HINTS = (
         "all connection attempts failed",
         "Не удалось подключиться к Langflow — сервис недоступен.",
     ),
+    (
+        "out of vocabulary",
+        "Модель эмбеддингов не принимает входной текст: Langflow отправляет "
+        "в /v1/embeddings уже посчитанные токены tiktoken (словарь 100277), "
+        "а у модели-эмбеддера словарь меньше — у deepvk/USER-bge-m3 он "
+        "46166, поэтому id выше 46165 отвергаются. Либо взять эмбеддер со "
+        "словарём не меньше tiktoken, либо заставить компонент отправлять "
+        "текст, а не token id. Индекс в Qdrant при смене модели нужно "
+        "перестроить: размерность и векторы у новой модели другие.",
+    ),
 )
+
+# Что видит пользователь при сбое обработки файла. Подробности (с текстом
+# исключения и подсказками) остаются в processing_jobs.error и в журнале
+# llm_request_log.error — там их читает администратор.
+_USER_ERROR = (
+    "Не удалось обработать файл. Попробуйте ещё раз или обратитесь "
+    "к администратору."
+)
+_USER_ERROR_UNAVAILABLE = "Сервис обработки файлов недоступен. Попробуйте позже."
+
+
+def job_user_error(job: ProcessingJob) -> str:
+    """Короткое объяснение сбоя задачи для пользователя."""
+    return user_error_text(
+        job.error or "",
+        unavailable=_USER_ERROR_UNAVAILABLE,
+        default=_USER_ERROR,
+    )
 
 
 def _friendly_error(text: str) -> str:
@@ -285,12 +314,15 @@ async def save_job_history(db: AsyncSession, job: ProcessingJob) -> bool:
     if answer:
         db.add(ChatMessage(chat_id=chat.id, role="assistant", content=answer))
     else:
-        reason = job.error or f"Обработка завершилась со статусом {job.status}"
+        # В чат — короткое объяснение. Полный текст с путями и текстом
+        # исключения бесполезен пользователю; он лежит в
+        # processing_jobs.error и уходит в журнал ниже, откуда его читает
+        # администратор в истории чатов.
         db.add(
             ChatMessage(
                 chat_id=chat.id,
                 role="assistant",
-                content=f"⚠️ {reason}",
+                content=f"⚠️ {job_user_error(job)}",
             )
         )
 
@@ -306,7 +338,10 @@ async def save_job_history(db: AsyncSession, job: ProcessingJob) -> bool:
             names = ""
         question = f"📎 {names}" if names else ""
 
-    # Журнал не удаляется вместе с чатом — фиксируем запрос навсегда
+    # Журнал не удаляется вместе с чатом — фиксируем запрос навсегда.
+    # Для неудачной задачи пишем подробности в error: без этого в истории
+    # чатов было видно только «ответа нет», и разобрать инцидент было не по
+    # чему (именно так пропала ошибка «Token id … out of vocabulary»).
     db.add(
         LLMRequestLog(
             user_id=job.user_id,
@@ -316,6 +351,7 @@ async def save_job_history(db: AsyncSession, job: ProcessingJob) -> bool:
             question=question or "—",
             answer=answer or None,
             thinking=None,
+            error=None if answer else (job.error or f"Статус задачи: {job.status}"),
         )
     )
     return True
@@ -699,7 +735,10 @@ async def get_job(
         "status": job.status,
         "input_files": json.loads(job.input_files) if job.input_files else [],
         "result": job.result,
+        # error — полный текст для разбора, user_error — то, что можно
+        # показать пользователю. Интерфейс берёт второе.
         "error": job.error,
+        "user_error": job_user_error(job) if job.error else None,
         "chat_id": job.chat_id,
         "progress": _progress_of(job),
         "created_at": _iso_utc(job.created_at),
