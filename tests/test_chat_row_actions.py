@@ -97,6 +97,12 @@ def rule(css: str, selector: str) -> str:
 
 
 PROBE = """<pre id="out"></pre>
+<style>
+    /* Под --virtual-time-budget переходы не проигрываются: computed opacity
+       замирает на стартовом значении, и появление полосы не увидеть.
+       Для замера анимация не нужна — она и так проверена глазами. */
+    * { transition: none !important; animation: none !important; }
+</style>
 <script>
 window.__errs = [];
 window.addEventListener('error', function (e) { window.__errs.push(String(e.message)); });
@@ -118,13 +124,14 @@ document.addEventListener('DOMContentLoaded', function () {
         out.buttonWidths = btns.map(function (b) { return Math.round(b.getBoundingClientRect().width); });
         out.stacked = out.buttonHeights[0] > 0 && out.buttonWidths[0] < out.actionsWidth;
 
-        // Видны без наведения: раньше полосы не было в потоке вовсе.
-        out.visibleWithoutHover = getComputedStyle(acts).display !== 'none';
-        // Приглушённость смотрим на неактивной строке: у активной иконки
-        // и так контрастные.
+        // Полоса прозрачна, пока на строке нет курсора, но место занимает.
+        // Неактивную строку берём отдельно: у активной может быть свой вид.
         var idleRow = document.querySelector('.chat-item[data-id="c1"]');
-        out.iconOpacity = getComputedStyle(
-            idleRow.querySelector('.actions button')).opacity;
+        var idleActs = idleRow.querySelector('.actions');
+        out.visibleWithoutHover = getComputedStyle(acts).display !== 'none';
+        out.idleOpacity = getComputedStyle(idleActs).opacity;
+        out.idlePointerEvents = getComputedStyle(idleActs).pointerEvents;
+        out.idleWidth = Math.round(idleActs.getBoundingClientRect().width);
         out.iconsPainted = btns.map(function (b) {
             var i = b.querySelector('.ico');
             var cs = getComputedStyle(i);
@@ -135,42 +142,70 @@ document.addEventListener('DOMContentLoaded', function () {
             between: getComputedStyle(btns[1]).borderTopWidth
         };
 
-        // Клик по «переименовать» открывает редактор, а не уводит из чата.
-        window.__leftPage = false;
-        btns[0].click();
+        // :hover в headless не воспроизвести, но полоса раскрывается и по
+        // :focus-within — этот путь и проверяем: Tab доводит до кнопки.
+        var idleBtn = idleActs.querySelector('button');
+        idleBtn.focus();
         setTimeout(function () {
-            out.editing = row.classList.contains('editing');
-            out.actionsHiddenWhileEditing =
-                getComputedStyle(acts).display === 'none';
-            out.titleInputFocused =
-                Boolean(row.querySelector('.title-input'));
-            out.errs = window.__errs;
-            document.getElementById('out').textContent = JSON.stringify(out);
-        }, 300);
+            out.focusedOpacity = getComputedStyle(idleActs).opacity;
+            out.focusedPointerEvents = getComputedStyle(idleActs).pointerEvents;
+            out.widthWhileHidden = Math.round(idleActs.getBoundingClientRect().width);
+            idleBtn.blur();
+
+            setTimeout(function () {
+                out.opacityAfterBlur = getComputedStyle(idleActs).opacity;
+
+                // Клик по «переименовать» открывает редактор, а не уводит из чата.
+                btns[0].click();
+                setTimeout(function () {
+                    out.editing = row.classList.contains('editing');
+                    out.actionsHiddenWhileEditing =
+                        getComputedStyle(acts).display === 'none';
+                    out.titleInputFocused =
+                        Boolean(row.querySelector('.title-input'));
+                    out.errs = window.__errs;
+                    document.getElementById('out').textContent = JSON.stringify(out);
+                }, 300);
+            }, 200);
+        }, 250);
     }, 800);
 });
 </script>
 """
 
 
-def probe_state() -> dict:
+def probe_state(mouse: bool = True) -> dict:
+    """Состояние строки в браузере.
+
+    ``mouse=True`` — эмулируем устройство с мышью: headless Chromium сам
+    представляется тач-устройством (``hover: none``), и правило-страховка
+    для тача показывало бы полосу всегда, то есть проверять было бы нечего.
+    ``mouse=False`` — наоборот, смотрим поведение на тач-экране.
+    """
     page = render_chat()
     head, sep, tail = page.rpartition("</body>")
     assert sep, "в chat.html нет </body>"
+    args = [
+        find_chromium(),
+        "--headless=new",
+        "--no-sandbox",
+        "--allow-file-access-from-files",
+        "--window-size=1200,760",
+        "--virtual-time-budget=5000",
+    ]
+    if mouse:
+        # primaryPointerType=4 — мышь, primaryHoverType=2 — устройство умеет
+        # наведение (см. Blink: PointerType/HoverType).
+        args.append(
+            "--blink-settings="
+            "primaryPointerType=4,availablePointerTypes=4,"
+            "primaryHoverType=2,availableHoverTypes=2"
+        )
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "chat.html"
         path.write_text(head + PROBE + sep + tail, encoding="utf-8")
         proc = subprocess.run(
-            [
-                find_chromium(),
-                "--headless=new",
-                "--no-sandbox",
-                "--allow-file-access-from-files",
-                "--window-size=1200,760",
-                "--virtual-time-budget=5000",
-                "--dump-dom",
-                path.as_uri(),
-            ],
+            args + ["--dump-dom", path.as_uri()],
             capture_output=True,
             text=True,
             timeout=120,
@@ -243,18 +278,39 @@ class RowActionsStyleTests(unittest.TestCase):
             self.html,
         )
 
-    def test_strip_is_always_visible(self):
-        # `display: none` в базовом правиле больше не должно быть.
+    def test_strip_is_hidden_until_hover(self):
+        # Место занимает, но сама полоса прозрачна и не ловит клики.
         body = rule(self.html, ".chat-item .actions")
+        self.assertIn("opacity: 0", body)
+        self.assertIn("pointer-events: none", body)
+        # Не `display: none`: иначе появление кнопок сдвигало бы текст.
         self.assertNotIn("display: none", body)
         self.assertNotIn("position: absolute", body)
 
-    def test_icons_are_muted_until_hover_or_active(self):
+    def test_hover_and_focus_reveal_the_strip(self):
+        # :hover — как просил пользователь, :focus-within — чтобы кнопки
+        # оставались доступны с клавиатуры.
+        self.assertIn(".chat-item:hover .actions", self.html)
+        body = rule(self.html, ".chat-item:focus-within .actions")
+        self.assertIn("opacity: 1", body)
+        self.assertIn("pointer-events: auto", body)
+
+    def test_touch_devices_keep_the_strip_visible(self):
+        # На тач-экране наведения не бывает — иначе чат не переименовать.
+        match = re.search(
+            r"@media\s*\(hover:\s*none\)\s*\{(.*?)\}\s*\}", self.html, re.S
+        )
+        self.assertIsNotNone(match, "нет правила для устройств без наведения")
+        body = match.group(1)
+        self.assertIn("opacity: 1", body)
+        self.assertIn("pointer-events: auto", body)
+
+    def test_buttons_themselves_are_not_faded(self):
+        # Приглушённость ушла на полосу: отдельная прозрачность кнопок
+        # поверх неё давала бы двойное затухание.
         btn = rule(self.html, ".chat-item .actions button")
-        self.assertIn("opacity: .55", btn)
+        self.assertNotIn("opacity", btn)
         self.assertIn("background: transparent", btn)
-        self.assertIn(".chat-item:hover .actions button", self.html)
-        self.assertIn(".chat-item.active .actions button { opacity: 1; }", self.html)
 
     def test_hover_colors_use_theme_tokens(self):
         self.assertIn("color: var(--primary)",
@@ -284,16 +340,35 @@ class RowActionsStyleTests(unittest.TestCase):
 @unittest.skipUnless(CHAT.is_file(), "шаблон недоступен")
 @unittest.skipUnless(find_chromium(), "нет headless-браузера")
 class RowActionsBehaviourTests(unittest.TestCase):
+    """Устройство с мышью: полоса скрыта, пока курсор не на строке."""
+
     @classmethod
     def setUpClass(cls):
-        cls.state = probe_state()
+        cls.state = probe_state(mouse=True)
 
     def test_title_does_not_run_under_the_strip(self):
         self.assertFalse(self.state["overlap"], "кнопки лежат поверх названия")
         self.assertLess(self.state["titleRight"], self.state["actionsLeft"])
 
-    def test_strip_is_visible_without_hover(self):
+    def test_strip_is_invisible_without_hover(self):
+        # Место под полосу занято, но сама она не видна и не ловит клики.
         self.assertTrue(self.state["visibleWithoutHover"])
+        self.assertEqual(self.state["idleOpacity"], "0")
+        self.assertEqual(self.state["idlePointerEvents"], "none")
+
+    def test_strip_keeps_its_width_while_hidden(self):
+        # Ширина занята всегда — иначе кнопки при появлении сдвигали бы текст.
+        self.assertGreaterEqual(self.state["idleWidth"], 30)
+        self.assertEqual(self.state["idleWidth"], self.state["actionsWidth"])
+
+    def test_focus_reveals_the_strip(self):
+        # Тот же путь, что и :hover, — строка показывает кнопки, когда в
+        # них попал фокус (Tab с клавиатуры).
+        self.assertEqual(self.state["focusedOpacity"], "1")
+        self.assertEqual(self.state["focusedPointerEvents"], "auto")
+
+    def test_strip_hides_again_after_blur(self):
+        self.assertEqual(self.state["opacityAfterBlur"], "0")
 
     def test_buttons_are_stacked_not_in_a_row(self):
         self.assertTrue(self.state["stacked"], self.state["buttonHeights"])
@@ -308,9 +383,6 @@ class RowActionsBehaviourTests(unittest.TestCase):
     def test_icons_are_rendered(self):
         self.assertEqual(self.state["iconsPainted"], [True, True])
 
-    def test_icons_are_muted_but_visible(self):
-        self.assertLess(float(self.state["iconOpacity"]), 1.0)
-
     def test_divider_and_separator_are_present(self):
         self.assertEqual(self.state["separators"]["fromText"], "1px")
         self.assertEqual(self.state["separators"]["between"], "1px")
@@ -322,6 +394,25 @@ class RowActionsBehaviourTests(unittest.TestCase):
 
     def test_no_js_errors(self):
         self.assertEqual(self.state["errs"], [])
+
+
+@unittest.skipUnless(CHAT.is_file(), "шаблон недоступен")
+@unittest.skipUnless(find_chromium(), "нет headless-браузера")
+class TouchDeviceBehaviourTests(unittest.TestCase):
+    """Тач-экран: наведения не бывает, поэтому полоса видна всегда."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.state = probe_state(mouse=False)
+
+    def test_strip_is_visible_without_hover(self):
+        self.assertEqual(self.state["idleOpacity"], "1")
+        self.assertEqual(self.state["idlePointerEvents"], "auto")
+
+    def test_buttons_are_still_usable(self):
+        for height in self.state["buttonHeights"]:
+            self.assertGreaterEqual(height, 30)
+        self.assertTrue(self.state["editing"])
 
 
 if __name__ == "__main__":

@@ -212,15 +212,40 @@
         min-width: 0;
     }
 
-    /* Полоса действий. Иконки приглушены, пока строка не в фокусе: две
-       контрастные кнопки на каждой строке превращали список в частокол.
-       Внутри полосы кнопки делят высоту пополам, между ними тонкая линия. */
+    /* ---------- Полоса действий: появляется при наведении ----------
+       Место под полосу зарезервировано всегда (34px в сетке строки), но
+       сама она прозрачна, пока курсор не на строке. Так список остаётся
+       чистым, а при наведении ничего не сдвигается: ширина полосы уже
+       занята, поэтому название не «прыгает» и не обрезается по-новому.
+
+       Почему не `display: none` (как было раньше): с ним полоса исчезала
+       из потока, и появление кнопок сдвигало текст — на длинных названиях
+       строка перестраивалась под курсором.
+
+       Два исключения из «только по наведению»:
+
+       * `:focus-within` — иначе с клавиатуры до кнопок не добраться:
+         Tab фокусирует их, а строка обязана их показать;
+       * `@media (hover: none)` — на тач-устройствах наведения не бывает,
+         и с этим правилом чат нельзя было бы ни переименовать, ни удалить.
+         Там полоса видна всегда. */
     .chat-item .actions {
         display: grid;
         grid-template-rows: 1fr 1fr;
         width: 34px;
         border-left: 1px solid var(--border);
         margin: 6px 0;                 /* линия не упирается в скругления */
+        opacity: 0;
+        pointer-events: none;          /* скрытая полоса не перехватывает клик */
+        transition: opacity .12s ease;
+    }
+    .chat-item:hover .actions,
+    .chat-item:focus-within .actions {
+        opacity: 1;
+        pointer-events: auto;
+    }
+    @media (hover: none) {
+        .chat-item .actions { opacity: 1; pointer-events: auto; }
     }
     .chat-item .actions button {
         display: flex;
@@ -235,14 +260,10 @@
         font-size: 1.05rem;
         line-height: 1;
         cursor: pointer;
-        opacity: .55;
-        transition: opacity .15s, background-color .15s, color .15s;
+        transition: background-color .15s, color .15s;
     }
     .chat-item .actions button + button { border-top: 1px solid var(--border); }
-    .chat-item:hover .actions button,
-    .chat-item.active .actions button { opacity: 1; }
     .chat-item .actions button:focus-visible {
-        opacity: 1;
         outline: 2px solid var(--primary);
         outline-offset: -2px;
     }
