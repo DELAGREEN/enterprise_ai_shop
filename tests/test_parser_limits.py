@@ -26,7 +26,8 @@ INGEST = ROOT / "langflow_components" / "pipeline" / "qdrant_hybrid_ingest.py"
 RATIO_TYPICAL = 2.12
 RATIO_WORST = 1.35
 
-EMBED_MAX_TOKENS = 4096    # --max-model-len у vllm-embedding
+EMBED_MAX_TOKENS = 4096    # консервативный лимит: bge-m3 держит 8192,
+                           # но чанки должны влезать и в 4096
 GEN_MAX_TOKENS = 12288     # --max-model-len у vllm-generate
 
 

@@ -20,14 +20,39 @@ def build_test_app() -> FastAPI:
     return app
 
 
+def iter_routes(app: FastAPI):
+    """Плоский список маршрутов приложения.
+
+    Новые версии FastAPI (0.165) не разворачивают ``include_router`` в
+    ``app.routes``: там лежат обёртки ``_IncludedRouter`` без ``path``, а
+    настоящие маршруты — в ``original_router``. Раньше список был плоским,
+    поэтому тест обходил его напрямую и падал на новой версии, хотя
+    маршруты на месте. Обходим обёртки сами, чтобы тест не зависел от
+    версии библиотеки.
+    """
+    seen: set[int] = set()
+    stack = list(getattr(app, "routes", []))
+    while stack:
+        route = stack.pop()
+        if id(route) in seen:
+            continue
+        seen.add(id(route))
+        inner = getattr(route, "original_router", None)
+        if inner is not None and hasattr(inner, "routes"):
+            stack.extend(inner.routes)
+            continue
+        yield route
+
+
 class RouteSmokeTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.app = build_test_app()
+        cls.routes = list(iter_routes(cls.app))
         cls.client = TestClient(cls.app)
 
     def assert_route_registered(self, path: str, methods=None):
-        matches = [r for r in self.app.routes if getattr(r, "path", None) == path]
+        matches = [r for r in self.routes if getattr(r, "path", None) == path]
         self.assertTrue(matches, f"Route {path!r} is not registered")
         if methods:
             actual_methods = set().union(*(getattr(r, "methods", set()) for r in matches))

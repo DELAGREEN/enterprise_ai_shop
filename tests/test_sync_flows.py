@@ -7,8 +7,9 @@ Langflow — это копия файла, и правка в репозитор
 1800 и ``max_parent_chars`` 2000 при дефолтах 3600 и 3000. Код обновили,
 значения забыли.
 
-Тесты проверяют две вещи: что дефолты из кода читаются верно и что
-сравниваются только лимиты, а не настройки конкретного документа.
+Тесты проверяют три вещи: что дефолты из кода читаются верно, что
+сравниваются только общие для всех документов значения (лимиты и пара
+эмбеддера), и что настройки конкретного документа не считаются дрейфом.
 """
 
 import unittest
@@ -84,6 +85,13 @@ class WatchedValuesTests(unittest.TestCase):
         self.assertIn("max_embed_chars", WATCHED_VALUES)
         self.assertNotIn("collection_name", WATCHED_VALUES)
         self.assertNotIn("top_k", WATCHED_VALUES)
+
+    def test_embedder_address_and_model_are_watched(self):
+        # Пара «адрес + имя модели» — не настройка документа, а общая для
+        # ингеста и поиска. Разъехавшись, она даёт либо 404 от сервиса,
+        # либо вектор запроса из другого пространства, чем у коллекции.
+        self.assertIn("embed_base_url", WATCHED_VALUES)
+        self.assertIn("embed_model", WATCHED_VALUES)
 
 
 class IterComponentNodesTests(unittest.TestCase):

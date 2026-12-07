@@ -109,21 +109,27 @@ class QdrantHybridIngest(Component):
         StrInput(
             name="embed_base_url",
             display_name="Embedding base URL",
-            value="http://vllm-embedding:8080/v1",
+            value="http://embedding-ru:8080/v1",
             info=(
                 "Адрес OpenAI-совместимого /v1/embeddings. Если задан, "
                 "эмбеддинги считаются прямым HTTP-запросом, а подключённая "
                 "модель не используется: langchain-овские OpenAIEmbeddings "
                 "отправляют в API не текст, а токены tiktoken, и вектор "
                 "перестаёт соответствовать тексту. Пусто — считать через "
-                "подключённую модель."
+                "подключённую модель. Адрес обязан указывать на тот же "
+                "сервис и ту же модель, что у ретривера: иначе коллекция "
+                "собрана одними векторами, а запрос считается другими."
             ),
         ),
         StrInput(
             name="embed_model",
             display_name="Embedding model name",
-            value="Qwen/Qwen3-Embedding-0.6B",
-            info="Имя модели для прямого HTTP-запроса к /v1/embeddings.",
+            value="deepvk/USER-bge-m3",
+            info=(
+                "Имя модели для прямого HTTP-запроса к /v1/embeddings. "
+                "Должно быть тем, что реально обслуживает embed_base_url: "
+                "на чужое имя сервис отвечает 404 «model does not exist»."
+            ),
         ),
         IntInput(
             name="max_embed_chars",
@@ -134,9 +140,10 @@ class QdrantHybridIngest(Component):
                 "payload остаётся полным — усекается только то, что уходит в "
                 "модель. Согласовано с max_parent_chars=3000 в парсере: "
                 "parent плюс breadcrumb укладываются в 3600 символов, а "
-                "max_model_len у Qwen3-Embedding-0.6B теперь 4096 токенов "
-                "(худший случай ~1.35 символа на токен даёт ~2700 токенов). "
-                "0 — не усекать (тогда слишком длинные чанки будут пропущены)."
+                "max_model_len у deepvk/USER-bge-m3 — 8192 токена (худший "
+                "случай ~1.35 символа на токен даёт ~2700 токенов, то есть "
+                "запас трёхкратный). 0 — не усекать (тогда слишком длинные "
+                "чанки будут пропущены)."
             ),
         ),
         IntInput(

@@ -603,7 +603,51 @@ cd docker && ./restart-vllm.sh
 страдает, и приложение берёт более длинный из двух вариантов
 (`langflow_client.prefer_full_answer`).
 
-### 4.2. Демонстрационный режим (без Langflow и vLLM)
+### 4.2. Модель эмбеддингов: `deepvk/USER-bge-m3`
+
+Индекс и поиск обязаны считать векторы одной моделью. Пара «адрес + имя
+модели» задана входами кубиков `QdrantHybridIngest`, `EoszRetriever` и
+`QdrantHybridRetriever`; значения по умолчанию в коде:
+
+| вход | значение |
+|---|---|
+| `embed_base_url` | `http://embedding-ru:8080/v1` |
+| `embed_model` | `deepvk/USER-bge-m3` |
+
+Сервис поднимается отдельным стеком `docker/compose-embedding-ru.yml`
+(контейнер `embedding-ru`, внутри сети `docker_langflow-network`), а
+прежний `vllm-embedding` из `docker-compose.yml` остаётся как откат.
+
+`sync_flows.py` сверяет эту пару с дефолтами в коде (она в
+`WATCHED_VALUES`) и печатает расхождение. Раньше в кубиках оставались
+`http://vllm-embedding:8080/v1` (контейнера с таким именем уже нет) и
+`Qwen/Qwen3-Embedding-0.6B` (новый сервис отвечает 404 «model does not
+exist»): загрузка файла падала на стадии `embedding`, а в админке было
+видно только «Обработка прервана».
+
+**Коллекции.** Векторы разных моделей несравнимы даже при одинаковой
+размерности (у Qwen3-Embedding-0.6B и bge-m3 обе 1024), поэтому новые
+коллекции называются `ЕОСЗ_deepvk` и `ГОСТ_deepvk`, а прежние `ЕОСЗ_NEW`
+и `ГОСТ` не переиспользуются. Имя коллекции обязано совпадать у ингеста и
+у поиска — иначе ответ просто пустой и ошибки нигде нет.
+
+**Переиндексация.** Смена модели — это полный перегон документов:
+ингест создаёт коллекцию сам, если её ещё нет. После перегона проверяем,
+сколько точек легло, и качество выдачи на эталонных вопросах:
+
+```bash
+# сколько точек в коллекции
+docker exec langflow python -c "import urllib.request,json,urllib.parse;\
+print(json.load(urllib.request.urlopen('http://qdrant:6333/collections/'\
++urllib.parse.quote('ЕОСЗ_deepvk')))['result']['points_count'])"
+
+# hit@1 / hit@k / MRR по эталонным вопросам
+docker cp langflow_components/pipeline/eosz_retriever.py langflow:/tmp/comp/
+docker cp langflow_components/tools/eval_retrieval.py langflow:/tmp/comp/
+docker exec -w /tmp/comp langflow /app/.venv/bin/python eval_retrieval.py
+```
+
+### 4.3. Демонстрационный режим (без Langflow и vLLM)
 
 Для ручного UI-тестирования и показа интерфейса без внешних сервисов включите демо-режим:
 

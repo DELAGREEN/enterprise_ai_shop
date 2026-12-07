@@ -12,9 +12,9 @@ tiktoken (``cl100k_base``), а не текст. vLLM декодирует эти
 «какие способы применимы при закупке ОКР на 5 млн» получал ответ «в
 документации этого нет», хотя фрагмент лежал первым в честной выдаче.
 
-Поэтому оба компонента (ингест и ретривер) при заданном ``embed_base_url``
-считают эмбеддинги сами. Тест держит главное: в теле запроса строки, а не
-числа.
+Поэтому все три кубика (ингест и два ретривера) при заданном
+``embed_base_url`` считают эмбеддинги сами. Тест держит главное: в теле
+запроса строки, а не числа.
 """
 
 from __future__ import annotations
@@ -31,7 +31,14 @@ COMPONENTS = (
     Path(__file__).resolve().parent.parent / "langflow_components" / "pipeline"
 )
 RETRIEVER = COMPONENTS / "eosz_retriever.py"
+GOST_RETRIEVER = COMPONENTS / "qdrant_hybrid_retriever.py"
 INGEST = COMPONENTS / "qdrant_hybrid_ingest.py"
+
+# Действующий сервис эмбеддингов. Один и тот же адрес и имя модели обязаны
+# стоять во всех кубиках: иначе индекс собран одними векторами, а запрос
+# считается другими (или сервис отвечает 404 «model does not exist»).
+EMBED_BASE_URL = "http://embedding-ru:8080/v1"
+EMBED_MODEL = "deepvk/USER-bge-m3"
 
 
 def load_methods(path: Path, *names: str) -> dict:
@@ -75,8 +82,8 @@ def fake_urlopen(calls: list):
 class HttpEmbeddingsTests(unittest.TestCase):
     def setUp(self):
         self.holder = mock.Mock()
-        self.holder.embed_base_url = "http://vllm-embedding:8080/v1"
-        self.holder.embed_model = "Qwen/Qwen3-Embedding-0.6B"
+        self.holder.embed_base_url = EMBED_BASE_URL
+        self.holder.embed_model = EMBED_MODEL
 
     def methods(self, path: Path, *names: str):
         namespace = load_methods(path, *names)
@@ -88,16 +95,16 @@ class HttpEmbeddingsTests(unittest.TestCase):
 
         self.assertEqual(
             self.holder._embeddings_url(),
-            "http://vllm-embedding:8080/v1/embeddings",
+            "http://embedding-ru:8080/v1/embeddings",
         )
 
     def test_base_without_v1_gets_it(self):
-        self.holder.embed_base_url = "http://vllm-embedding:8080"
+        self.holder.embed_base_url = "http://embedding-ru:8080"
         self.methods(RETRIEVER, "_embeddings_url")
 
         self.assertEqual(
             self.holder._embeddings_url(),
-            "http://vllm-embedding:8080/v1/embeddings",
+            "http://embedding-ru:8080/v1/embeddings",
         )
 
     def test_empty_base_disables_http(self):
@@ -116,7 +123,7 @@ class HttpEmbeddingsTests(unittest.TestCase):
         self.assertEqual(vector, [[0.1, 0.2, 0.3]])
         body = json.loads(calls[0].data.decode())
         self.assertEqual(body["input"], ["Что устанавливает пункт 5.2.2?"])
-        self.assertEqual(body["model"], "Qwen/Qwen3-Embedding-0.6B")
+        self.assertEqual(body["model"], EMBED_MODEL)
 
     def test_ingest_sends_text_not_token_ids(self):
         self.methods(INGEST, "_embeddings_url", "_http_embeddings")
@@ -156,6 +163,46 @@ class HttpEmbeddingsTests(unittest.TestCase):
             vector = self.holder._embed_one("текст")
 
         self.assertEqual(vector, [0.1, 0.2, 0.3])
+
+
+class ComponentDefaultsTests(unittest.TestCase):
+    """Дефолты кубиков не должны отставать от живого сервиса эмбеддингов.
+
+    После переезда на ``deepvk/USER-bge-m3`` в кубиках остались адрес
+    ``http://vllm-embedding:8080/v1`` (контейнера с таким именем нет) и имя
+    модели ``Qwen/Qwen3-Embedding-0.6B`` (сервис отвечает 404). Langflow
+    берёт значения из шаблона кубика, поэтому расхождение не видно ни в
+    git, ни в UI — только в упавшей загрузке файла: «Обработка прервана».
+
+    Тест читает настоящие файлы компонентов: дефолт в коде — единственное
+    место, откуда Langflow берёт значение, если поля нет в шаблоне.
+    """
+
+    def defaults(self, path: Path) -> dict:
+        from langflow_components.tools.sync_flows import declared_defaults
+
+        return declared_defaults(path.read_text(encoding="utf-8"))
+
+    def test_all_components_point_to_live_service(self):
+        for path in (RETRIEVER, GOST_RETRIEVER, INGEST):
+            with self.subTest(component=path.name):
+                defaults = self.defaults(path)
+                self.assertEqual(defaults["embed_base_url"], EMBED_BASE_URL)
+                self.assertEqual(defaults["embed_model"], EMBED_MODEL)
+
+    def test_no_stale_embedder_in_components(self):
+        for path in (RETRIEVER, GOST_RETRIEVER, INGEST):
+            source = path.read_text(encoding="utf-8")
+            with self.subTest(component=path.name):
+                self.assertNotIn("vllm-embedding", source)
+                self.assertNotIn("Qwen/Qwen3-Embedding", source)
+
+    def test_eval_measures_the_same_embedder(self):
+        source = (COMPONENTS.parent / "tools" / "eval_retrieval.py").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn(EMBED_BASE_URL, source)
+        self.assertIn(EMBED_MODEL, source)
 
 
 if __name__ == "__main__":

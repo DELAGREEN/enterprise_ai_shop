@@ -133,21 +133,26 @@ class EoszRetriever(Component):
         StrInput(
             name="embed_base_url",
             display_name="Embedding base URL",
-            value="http://vllm-embedding:8080/v1",
+            value="http://embedding-ru:8080/v1",
             info=(
                 "Адрес OpenAI-совместимого /v1/embeddings. Если задан, вектор "
                 "запроса считается прямым HTTP-запросом, а подключённая модель "
                 "не используется: langchain-овские OpenAIEmbeddings "
                 "отправляют в API не текст, а токены tiktoken, и вектор "
                 "запроса перестаёт совпадать с векторами документов "
-                "(косинус 0.36). Пусто — считать через подключённую модель."
+                "(косинус 0.36). Пусто — считать через подключённую модель. "
+                "Адрес обязан совпадать с тем, которым собран индекс."
             ),
         ),
         StrInput(
             name="embed_model",
             display_name="Embedding model name",
-            value="Qwen/Qwen3-Embedding-0.6B",
-            info="Имя модели для прямого HTTP-запроса к /v1/embeddings.",
+            value="deepvk/USER-bge-m3",
+            info=(
+                "Имя модели для прямого HTTP-запроса к /v1/embeddings. Должно "
+                "быть тем, что реально обслуживает embed_base_url, и тем же, "
+                "чем считались векторы документов."
+            ),
         ),
         IntInput(
             name="expand_parents",

@@ -2,8 +2,8 @@
 
 Гоняет **настоящий** компонент ``EoszRetriever`` (тот же код, что в flow),
 подменяя только внешнее окружение: модель эмбеддингов берётся по HTTP у
-vllm-embedding, ``log`` заменяется на список. Так проверяется именно то, что
-увидит LLM, а не переписанная «похожая» логика.
+embedding-ru (``deepvk/USER-bge-m3``), ``log`` заменяется на список. Так
+проверяется именно то, что увидит LLM, а не переписанная «похожая» логика.
 
 Запуск — **внутри контейнера langflow** (компоненту нужен пакет ``lfx``):
 
@@ -36,8 +36,21 @@ import urllib.request
 
 from eosz_retriever import REF_SCOPE_APPENDIX, EoszRetriever
 
-EMBED_URL = "http://vllm-embedding:8080/v1/embeddings"
-EMBED_MODEL = "Qwen/Qwen3-Embedding-0.6B"
+# Должны совпадать с входами кубика в flow: иначе eval меряет не то, что
+# видит пользователь.
+EMBED_BASE_URL = os.environ.get("EMBED_BASE_URL", "http://embedding-ru:8080/v1")
+EMBED_MODEL = os.environ.get("EMBED_MODEL", "deepvk/USER-bge-m3")
+
+
+def _embeddings_url(base: str) -> str:
+    """Тот же разбор адреса, что в компоненте: ``.../v1`` дописывается сам."""
+    base = (base or "").strip().rstrip("/")
+    if not base.endswith("/v1"):
+        base += "/v1"
+    return base + "/embeddings"
+
+
+EMBED_URL = _embeddings_url(EMBED_BASE_URL)
 
 # Вопросы и машинно проверяемое ожидание.
 #   clause   — номер пункта в payload (проверяет точный поиск по ключу)
@@ -134,13 +147,20 @@ def build_retriever(query: str, top_k: int = 8) -> EoszRetriever:
 
     Коллекцию можно переопределить через ``EOSZ_COLLECTION``: так новый
     парсер проверяется на отдельной коллекции, не трогая рабочую.
+
+    ``embed_base_url``/``embed_model`` заданы явно, чтобы eval шёл тем же
+    путём, что и кубик в flow: прямой HTTP-запрос с текстом. Иначе
+    компонент возьмёт ``_Embedding``-заглушку, и проверялась бы другая
+    ветка кода.
     """
     obj = object.__new__(EoszRetriever)
     settings = dict(
         qdrant_url="http://qdrant:6333",
-        collection_name=os.environ.get("EOSZ_COLLECTION", "ЕОСЗ"),
+        collection_name=os.environ.get("EOSZ_COLLECTION", "ЕОСЗ_deepvk"),
         dense_vector_name="text-dense",
         sparse_vector_name="text-sparse",
+        embed_base_url=EMBED_BASE_URL,
+        embed_model=EMBED_MODEL,
         doc_id="eosz",
         doc_version="",
         top_k=top_k,

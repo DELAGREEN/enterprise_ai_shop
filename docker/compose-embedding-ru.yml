@@ -1,0 +1,81 @@
+# USER-bge-m3 (vLLM) — отдельный стек для теста русскоязычных эмбеддингов.
+# С прод-проектом не пересекается: своё имя проекта, свой контейнер.
+#
+#   docker compose -f compose-embedding-ru.yml up -d
+#   docker compose -f compose-embedding-ru.yml logs -f
+#   docker compose -f compose-embedding-ru.yml down
+#
+# Эндпоинт: http://127.0.0.1:8082/v1        (с хоста)
+#           http://embedding-ru:8080/v1     (внутри сети langflow)
+#
+# Модель уже в кэше: /opt/.cache/huggingface/hub/models--deepvk--USER-bge-m3 (1,4 ГБ)
+# Префиксы не нужны (в отличие от FRIDA), CLS-pooling, 1024 измерения.
+#
+# Характеристики модели (deepvk/USER-bge-m3):
+#   архитектура XLMRobertaModel, hidden_size 1024, 24 слоя, vocab 46166
+#   max_position_embeddings 8194, веса изначально F32 (359M параметров)
+#   лицензия Apache 2.0, обучена на русском
+#
+# Откат на прод-эмбеддер:
+#   docker compose -f compose-embedding-ru.yml down
+#   docker compose -p docker -f docker-compose.yml up -d vllm-embedding
+
+name: embedding-ru
+
+services:
+  embedding-ru:
+    image: vllm/vllm-openai:latest
+    container_name: embedding-ru
+    restart: unless-stopped
+    entrypoint: ["python3", "-m", "vllm.entrypoints.openai.api_server"]
+
+    # только локально: наружу не публикуем
+    ports:
+      - "127.0.0.1:8082:8080"
+
+    volumes:
+      - /etc/localtime:/etc/localtime:ro
+      - /etc/timezone:/etc/timezone:ro
+      - /opt/.cache/huggingface:/root/.cache/huggingface:rw
+
+    environment:
+      - TZ=Europe/Moscow
+      - HF_HUB_DISABLE_XET=1
+      - TRANSFORMERS_OFFLINE=1
+
+    dns:
+      - 203.0.113.181
+      - 203.0.113.34
+      - 8.8.8.8
+    dns_search:
+      - example.com
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+    networks:
+      - langflow-net
+
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+
+    # FP16: 0,72 ГБ весов вместо 1,4 ГБ (модель изначально F32).
+    # util 0.07 = ~1,7 ГБ — влезает рядом с Inkling (20,4 ГБ) и Qwen (19,9 ГБ).
+    # Для максимальной точности: --dtype auto и --gpu-memory-utilization 0.12
+    command: >
+      --model deepvk/USER-bge-m3
+      --host 0.0.0.0
+      --port 8080
+      --dtype float16
+      --max-model-len 8192
+      --gpu-memory-utilization 0.07
+      --max-num-seqs 32
+
+networks:
+  langflow-net:
+    external: true
+    name: docker_langflow-network
