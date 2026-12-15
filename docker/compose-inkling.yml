@@ -1,0 +1,86 @@
+# Inkling 2 Mini (llama.cpp) — отдельный стек, с прод-проектом не пересекается.
+# Своё имя проекта (name: inkling) => свои контейнеры и сети, чужие down не задевает.
+#
+# Перед стартом освободить GPU:  docker stop vllm-generate vllm-embedding
+#
+#   docker compose -f compose-inkling.yml up -d
+#   docker compose -f compose-inkling.yml logs -f
+#   docker compose -f compose-inkling.yml down
+#
+# Эндпоинт: http://127.0.0.1:8090/v1  (OpenAI-совместимый), веб-чат: http://127.0.0.1:8090
+#
+# Веса (скачиваются один раз, ~17 ГБ):
+#   mkdir -p /home/user/models/inkling && cd /home/user/models/inkling
+#   B=https://huggingface.co/unsloth/Inkling-2-Mini-GGUF/resolve/main
+#   curl -L -C - -O $B/Inkling-2-Mini-UD-Q4_K_M.gguf      # 15.5 GiB — основная модель
+#   curl -L -C - -O $B/mmproj-BF16.gguf                   # 0.6 GiB — картинки
+#   curl -L -C - -O $B/dspark-Inkling-2-Mini-Q8_0.gguf    # 0.5 GiB — спек-декодинг
+#
+# Если в логах "unknown model architecture: inkling2_loop" — образ устарел,
+# взять ghcr.io/ggml-org/llama.cpp:server-cuda-nightly.
+# Если OOM — добавить в command: -ncmoe 24  (эксперты первых 24 слоёв в RAM).
+
+name: inkling
+
+services:
+  inkling:
+    image: ghcr.io/ggml-org/llama.cpp:server-cuda
+    container_name: inkling
+    restart: unless-stopped
+
+    # только локально: наружу не публикуем
+    ports:
+      - "127.0.0.1:8090:8080"
+
+    volumes:
+      - /home/user/models/inkling:/models:ro
+
+    environment:
+      - TZ=Europe/Moscow
+
+    # те же DNS, что у langflow (корпоративный + резервный + публичный),
+    # иначе внутри docker_langflow-network не резолвятся внешние имена
+    dns:
+      - 203.0.113.181
+      - 203.0.113.34
+      - 8.8.8.8
+    dns_search:
+      - example.com
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+    # та же сеть, что у langflow: обращение по имени контейнера
+    # http://inkling:8080/v1  (внутри сети), снаружи — 127.0.0.1:8090
+    networks:
+      - langflow-net
+
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+
+    # -c 65536 — общий пул контекста; -kvu (kv-unified) даёт слотам делить его
+    # динамически (один длинный диалог может занять больше, чем 65536/4).
+    # Нужен строгий лимит на слот: --kv-unified-per-slot 16384
+    command: >
+      -m /models/Inkling-2-Mini-UD-Q4_K_M.gguf
+      --mmproj /models/mmproj-BF16.gguf
+      --model-draft /models/dspark-Inkling-2-Mini-Q8_0.gguf
+      -ngl 99
+      -c 65536
+      -np 4
+      -kvu
+      -fa on
+      --jinja
+      -ctk q8_0
+      -ctv q8_0
+      --host 0.0.0.0
+      --port 8080
+
+networks:
+  langflow-net:
+    external: true
+    name: docker_langflow-network
