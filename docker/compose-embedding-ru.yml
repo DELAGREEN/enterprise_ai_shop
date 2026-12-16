@@ -43,12 +43,6 @@ services:
       - HF_HUB_DISABLE_XET=1
       - TRANSFORMERS_OFFLINE=1
 
-    dns:
-      - 203.0.113.181
-      - 203.0.113.34
-      - 8.8.8.8
-    dns_search:
-      - example.com
     extra_hosts:
       - "host.docker.internal:host-gateway"
 

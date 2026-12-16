@@ -159,12 +159,6 @@ services:
       start_period: 30s
     networks:
       - langflow-network
-    dns:
-      - 203.0.113.181                              # основной корпоративный DNS
-      - 203.0.113.34                               # резервный (можно убрать, если он не нужен)
-      - 8.8.8.8
-    dns_search:
-      - example.com                           # опционально, чтобы писать просто "main" вместо "main.example.com"
     extra_hosts: 
     # host-gateway нужен, чтобы из контейнера был доступен хост по имени
     # host.docker.internal. На этом имени держится приёмник прогресса
