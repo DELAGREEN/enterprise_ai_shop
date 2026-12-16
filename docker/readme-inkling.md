@@ -5,6 +5,10 @@
 
 Дата составления: 04.12.2026. Все цифры — замеры на этом железе, не из документации.
 
+Обновление 16.12.2026: веса по умолчанию тянет сам llama.cpp (`-hf`) в
+`/opt/.cache/llama.cpp` (`LLAMA_CACHE`); офлайн-вариант с `/models` остался
+как альтернатива.
+
 ---
 
 ## Содержание
@@ -222,7 +226,39 @@ KV = ctx x (4 полных слоя) x 8 kv_heads x (128 + 128) x bytes_per_elem
 
 ## Файлы и образы
 
-### Веса (`/home/user/models/inkling/`)
+### Откуда берутся веса (по умолчанию: `-hf` + `LLAMA_CACHE`)
+
+`compose-inkling.yml` запускает llama.cpp с `-hf`, и он сам скачивает модель
+и `mmproj` с Hugging Face в свой кэш:
+
+| | |
+|---|---|
+| Кэш на хосте | `/opt/.cache/llama.cpp` → монтируется в `/root/.cache/llama.cpp` |
+| Переменная | `LLAMA_CACHE=/root/.cache/llama.cpp` |
+| Первый старт | ~15,5 GiB модель + ~0,6 GiB `mmproj` (картинки, качается сам) |
+| Повторный старт | с диска, сеть не нужна |
+
+Что уже скачано:
+
+```bash
+ls -la /opt/.cache/llama.cpp/models--unsloth--Inkling-2-Mini-GGUF/snapshots/*/
+docker exec inkling /app/llama-server -cl
+```
+
+Почему `/opt/.cache/llama.cpp`, а не `/opt/.cache/huggingface`: в
+`huggingface/` живёт HF-кэш vLLM (`blobs/refs/snapshots`, у vLLM
+`TRANSFORMERS_OFFLINE=1`) — два разных инструмента в одном каталоге лучше
+не сводить. `/opt` — корневой диск: на 16.12.2026 свободно 73,5 ГБ, HF-кэш
+vLLM занимает 96 ГБ; после загрузки Inkling останется ~55 ГБ. Если понадобится
+больше места — оба кэша стоит перенести на `/home` (там 420 ГБ).
+
+### Офлайн-вариант: файлы на диске + `-m /models/...`
+
+Если на сервере нет интернета или хочется заранее проверить размеры:
+
+```bash
+./fetch-inkling-weights.sh /home/user/models/inkling   # каталог по умолчанию — он же
+```
 
 | Файл | Размер (байт) | Назначение |
 |---|---|---|
@@ -232,7 +268,18 @@ KV = ctx x (4 полных слоя) x 8 kv_heads x (128 + 128) x bytes_per_elem
 
 Источник: `https://huggingface.co/unsloth/Inkling-2-Mini-GGUF/resolve/main/`
 
-### Проверка целостности после скачивания
+И переключить compose обратно на локальные файлы:
+
+```yaml
+    volumes:
+      - /home/user/models/inkling:/models:ro
+    command: >
+      -m /models/Inkling-2-Mini-UD-Q4_K_M.gguf
+      --mmproj /models/mmproj-BF16.gguf
+      --model-draft /models/dspark-Inkling-2-Mini-Q8_0.gguf
+```
+
+Проверка целостности (скрипт делает её сам):
 
 ```bash
 cd /home/user/models/inkling && \
@@ -241,6 +288,17 @@ test "$(stat -c%s mmproj-BF16.gguf)" = 641805760 && \
 test "$(stat -c%s dspark-Inkling-2-Mini-Q8_0.gguf)" = 503889952 && \
 echo "ГОТОВО — можно запускать"
 ```
+
+### Драфтер (спек-декодинг) в режиме `-hf`
+
+Драфтер — отдельный файл, а `-hfd` матчит только по кванту, и в репозитории
+есть похожий `dspark-Inkling-2-Mini-Q8_0_Old.gguf`. Поэтому: сначала запуск
+**без** драфтера, затем посмотреть, что легло в кэш (`-cl`), и включить одним
+из способов:
+
+- `-hfd unsloth/Inkling-2-Mini-GGUF:dspark-Inkling-2-Mini-Q8_0` — и проверить
+  в логах, какой именно файл выбран;
+- или точечно `--spec-draft-model <путь в кэше>/dspark-Inkling-2-Mini-Q8_0.gguf`.
 
 ### Образ
 
@@ -309,6 +367,10 @@ curl -s localhost:8090/props | python3 -m json.tool
 
 # перезапуск после правки compose
 docker compose -f compose-inkling.yml up -d
+
+# что уже скачано в кэш моделей (режим -hf)
+docker exec inkling /app/llama-server -cl
+ls -la /opt/.cache/llama.cpp/models--unsloth--Inkling-2-Mini-GGUF/snapshots/*/
 ```
 
 ### Изменение параметров
@@ -478,10 +540,25 @@ curl -L -C - -O https://huggingface.co/unsloth/Inkling-2-Mini-GGUF/resolve/main/
 
 `-C -` продолжает с места обрыва.
 
-### `failed to open GGUF file '/models/mmproj-BF16.gguf'`
+### `failed to open GGUF file '/models/...' (No such file or directory)`
 
-Не скачан проектор для картинок. Либо докачать, либо убрать `--mmproj`
-из compose (модель будет работать только с текстом).
+В режиме `-m /models/...` файлов нет на месте. Классика — каталог
+`/home/user/models/inkling` на новом сервере отсутствует: Docker для
+bind-mount создаёт **пустой** каталог и монтирует его (даже `:ro`), а
+llama.cpp сам ничего не скачивает — получаем `No such file or directory`
+сразу на модели, `mmproj` и драфтере.
+
+Два выхода:
+
+1. **Дать качать самому** (режим по умолчанию в `compose-inkling.yml`):
+   `-hf unsloth/Inkling-2-Mini-GGUF:UD-Q4_K_M`, кэш — `/opt/.cache/llama.cpp`
+   (см. [Файлы и образы](#файлы-и-образы)).
+2. **Скачать файлы вручную** и переключить compose на `-m /models/...`:
+   `./fetch-inkling-weights.sh /home/user/models/inkling`.
+
+Отдельно: `failed to open GGUF file '/models/mmproj-BF16.gguf'` — не скачан
+проектор для картинок. Либо докачать (`mmproj-BF16.gguf`), либо убрать
+`--mmproj` из compose (модель будет работать только с текстом).
 
 ### `unknown model architecture: inkling2_loop`
 

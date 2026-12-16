@@ -9,12 +9,25 @@
 #
 # Эндпоинт: http://127.0.0.1:8090/v1  (OpenAI-совместимый), веб-чат: http://127.0.0.1:8090
 #
-# Веса (скачиваются один раз, ~17 ГБ):
+# Веса: llama.cpp качает сам при первом старте (-hf) в LLAMA_CACHE.
+# Кэш примонтирован с хоста: /opt/.cache/llama.cpp -> /root/.cache/llama.cpp,
+# поэтому 17,8 ГБ докачиваются один раз и переживают пересоздание контейнера.
+#   первый старт: ~15,5 GiB модель + ~0,6 GiB mmproj (картинки, качается сам)
+#   что уже в кэше: ls -la /opt/.cache/llama.cpp/models--unsloth--Inkling-2-Mini-GGUF/snapshots/*/
+#                   docker exec inkling /app/llama-server -cl
+#
+# Офлайн-вариант (на сервере нет интернета): скачать файлы вручную, примонтировать
+# каталог в /models и вернуть в command -m/--mmproj/--model-draft:
 #   mkdir -p /home/user/models/inkling && cd /home/user/models/inkling
 #   B=https://huggingface.co/unsloth/Inkling-2-Mini-GGUF/resolve/main
 #   curl -L -C - -O $B/Inkling-2-Mini-UD-Q4_K_M.gguf      # 15.5 GiB — основная модель
 #   curl -L -C - -O $B/mmproj-BF16.gguf                   # 0.6 GiB — картинки
 #   curl -L -C - -O $B/dspark-Inkling-2-Mini-Q8_0.gguf    # 0.5 GiB — спек-декодинг
+#   готовый скрипт: ./fetch-inkling-weights.sh [каталог]
+#
+# GPU пробрасывается CDI-устройством (devices: nvidia.com/gpu=all). Если на
+# сервере legacy-режим toolkit, там работает и deploy.resources...devices —
+# подробности в readme-gpu-cdi.md.
 #
 # Если в логах "unknown model architecture: inkling2_loop" — образ устарел,
 # взять ghcr.io/ggml-org/llama.cpp:server-cuda-nightly.
@@ -33,10 +46,13 @@ services:
       - "127.0.0.1:8090:8080"
 
     volumes:
-      - /home/user/models/inkling:/models:ro
+      # кэш скачанных моделей llama.cpp (HF-раскладка внутри)
+      - /opt/.cache/llama.cpp:/root/.cache/llama.cpp
 
     environment:
       - TZ=Europe/Moscow
+      - LLAMA_CACHE=/root/.cache/llama.cpp
+      - HF_HUB_DISABLE_XET=1                 # как у vLLM: без xet-загрузки
 
     # те же DNS, что у langflow (корпоративный + резервный + публичный),
     # иначе внутри docker_langflow-network не резолвятся внешние имена
@@ -54,21 +70,28 @@ services:
     networks:
       - langflow-net
 
-    deploy:
-      resources:
-        reservations:
-          devices:
-            - driver: nvidia
-              count: all
-              capabilities: [gpu]
+    # CDI-устройство (Docker 25+). На сервере со старым toolkit/legacy-режимом
+    # вместо этого блока работает:
+    #   deploy:
+    #     resources:
+    #       reservations:
+    #         devices:
+    #           - driver: nvidia
+    #             count: all
+    #             capabilities: [gpu]
+    devices:
+      - nvidia.com/gpu=all
 
+    # -hf — модель и mmproj тянутся с Hugging Face в LLAMA_CACHE (см. volumes);
+    # квант берётся по имени файла (UD-Q4_K_M -> Inkling-2-Mini-UD-Q4_K_M.gguf).
+    # Драфтер для спек-декодинга подключается отдельно, см. readme-inkling.md:
+    #   -hfd unsloth/Inkling-2-Mini-GGUF:dspark-Inkling-2-Mini-Q8_0
+    #
     # -c 65536 — общий пул контекста; -kvu (kv-unified) даёт слотам делить его
     # динамически (один длинный диалог может занять больше, чем 65536/4).
     # Нужен строгий лимит на слот: --kv-unified-per-slot 16384
     command: >
-      -m /models/Inkling-2-Mini-UD-Q4_K_M.gguf
-      --mmproj /models/mmproj-BF16.gguf
-      --model-draft /models/dspark-Inkling-2-Mini-Q8_0.gguf
+      -hf unsloth/Inkling-2-Mini-GGUF:UD-Q4_K_M
       -ngl 99
       -c 65536
       -np 4
