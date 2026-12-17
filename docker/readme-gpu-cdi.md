@@ -432,10 +432,15 @@ healthy → эмбеддинг). Если эмбеддинг всё же упа�
 
 ```bash
 ./switch-inference.sh qwen|inkling|embedding-ru|off   # с правильным порядком старта
+./switch-inference.sh inkling embedding-ru            # маленький эмбеддер рядом с Inkling
 docker compose --profile qwen up -d                   # вручную
 docker compose config --services                      # без профиля — только инфраструктура
 docker compose ps                                     # видит и запущенные контейнеры моделей
 ```
+
+`embedding-ru` (0,07 GPU) сочетается с `inkling`, но не с `qwen`:
+у Qwen уже есть свой `vllm-embedding` (0,87 + 0,11 + 0,07 > 1,0). Скрипт
+такие комбинации отвергает с кодом 2, а не запускает «наполовину».
 
 Отдельно: на первом старте на новом сервере в логах встречаются
 `[ERROR] min_frames is part of Qwen3VLVideoProcessorInitKwargs, but not

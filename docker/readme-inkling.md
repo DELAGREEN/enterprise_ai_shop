@@ -319,15 +319,19 @@ ghcr.io/ggml-org/llama.cpp:server-cuda
 
 ### Переключение между Inkling и Qwen
 
-GPU на 24 ГБ не вмещает обе модели: Qwen3.5-9B с активациями занимает
-19,88 ГиБ (замер из комментария в `docker-compose.yml`), Inkling — 20,4 ГиБ.
-Поэтому режимы взаимоисключающие.
+GPU на 24 ГБ не вмещает обе большие модели: Qwen3.5-9B с активациями
+занимает 19,88 ГиБ (замер из комментария в `docker-compose.yml`),
+Inkling — 20,4 ГиБ. Поэтому `qwen` и `inkling` взаимоисключающие.
+А вот маленький русский эмбеддер (`embedding-ru`, 0,07 GPU) влезает рядом
+с любой из них — кроме Qwen, у которого уже есть свой `vllm-embedding`
+(0,87 + 0,11 + 0,07 > 1,0).
 
 **Запустить Inkling (Qwen выключить):**
 
 ```bash
 cd /home/user/rep/enterprise_ai_shop/docker
-./switch-inference.sh inkling      # остановит vllm-*, поднимет inkling
+./switch-inference.sh inkling              # остановит vllm-*, поднимет inkling
+./switch-inference.sh inkling embedding-ru # Inkling + USER-bge-m3 одновременно
 docker logs -f inkling
 ```
 
@@ -339,7 +343,16 @@ cd /home/user/rep/enterprise_ai_shop/docker
 ```
 
 Скрипт сам соблюдает порядок «генератор → healthy → эмбеддинг» (см.
-`restart-vllm.sh`). Вручную то же самое:
+`restart-vllm.sh`) и **ждёт готовности**: для `inkling` — до 900 с
+(переопределяется `WAIT_SECONDS=1800 ./switch-inference.sh inkling`),
+потому что на первом старте llama.cpp качает ~17 ГБ весов. Признак
+загрузки — `curl localhost:8090/health` отдаёт 503 `Loading model`,
+контейнер при этом в статусе `starting`/`unhealthy`. В compose задан
+`start_period: 900s`, чтобы Docker не считал долгую загрузку падением.
+Недопустимые комбинации (`qwen inkling`, `qwen embedding-ru`, `off qwen`)
+скрипт отвергает с кодом 2, неизвестный аргумент — тоже.
+
+Вручную то же самое:
 
 ```bash
 docker compose stop inkling

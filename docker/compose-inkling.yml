@@ -46,6 +46,17 @@ services:
     profiles: ["inkling"]
     restart: unless-stopped
 
+    # Свой healthcheck вместо унаследованного из образа: у llama.cpp health
+    # отдаёт 503, пока модель грузится, а первый старт тянет ~17 ГБ с HF.
+    # Без start_period контейнер всё это время висит в статусе unhealthy,
+    # и switch-inference.sh не может отличить загрузку от падения.
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 10
+      start_period: 900s
+
     # только локально: наружу не публикуем
     ports:
       - "127.0.0.1:8090:8080"
