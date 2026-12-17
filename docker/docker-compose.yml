@@ -175,13 +175,19 @@ services:
     #ports:
     #  - "8081:8081"
     restart: always
-    deploy:
-      resources:
-        reservations:
-          devices:
-            - driver: nvidia
-              count: all
-              capabilities: [gpu]
+    # GPU: CDI-устройство. Работает и в CDI-режиме toolkit, и в legacy —
+    # это единый вариант для обоих серверов (проверено на Docker 28.3.3).
+    # Требует Docker 25+ и сгенерированной CDI-спеки (nvidia-ctk cdi list).
+    # Если на хосте нет CDI (старый Docker/toolkit), вместо этого блока:
+    #   deploy:
+    #     resources:
+    #       reservations:
+    #         devices:
+    #           - driver: nvidia
+    #             count: all
+    #             capabilities: [gpu]
+    devices:
+      - nvidia.com/gpu=all
     environment:
       - TZ=Europe/Moscow                    # Таймзона
       - NODE_NAME=generate
@@ -252,13 +258,9 @@ services:
     #ports:
     #  - "8080:8080"
     restart: always
-    deploy:
-      resources:
-        reservations:
-          devices:
-            - driver: nvidia
-              count: 1
-              capabilities: [gpu]
+    # GPU: то же CDI-устройство, что и у vllm-generate (см. комментарий выше).
+    devices:
+      - nvidia.com/gpu=all
     environment:
       - TZ=Europe/Moscow 
       - TRANSFORMERS_OFFLINE=1               #Если 0 лезет в интернет качать модели по пути в volumes

@@ -66,8 +66,10 @@ services:
     networks:
       - langflow-net
 
-    # CDI-устройство (Docker 25+). На сервере со старым toolkit/legacy-режимом
-    # вместо этого блока работает:
+    # CDI-устройство (Docker 25+): единый вариант для обоих серверов —
+    # работает и при mode = "cdi", и при legacy. Проверено: 4090 видна
+    # и через `docker run --device nvidia.com/gpu=all`, и через compose.
+    # Если на хосте нет CDI-спеки (старый toolkit/Docker) — вместо devices:
     #   deploy:
     #     resources:
     #       reservations:

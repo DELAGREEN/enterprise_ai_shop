@@ -278,6 +278,36 @@ docker run --rm --runtime=nvidia -e NVIDIA_VISIBLE_DEVICES=all \
 `nvidia.com/gpu=all` подходит обоим сервисам; `count: 1` в старой записи
 ничего не менял).
 
+### Почему `devices` универсальнее `deploy`
+
+`deploy.resources.reservations.devices` Docker превращает в *device requests*
+и вызывает `nvidia-container-runtime` (а в legacy-режиме — hook). В CDI-режиме
+hook запрещён, поэтому такой блок падает с
+`invoking the NVIDIA Container Runtime Hook directly ... is not supported`.
+
+`devices: - nvidia.com/gpu=all` — это CDI: Docker сам читает спецификацию
+`/var/run/cdi/nvidia.yaml` (её генерирует `nvidia-cdi-refresh`), а рантайм
+NVIDIA вообще не участвует. Поэтому вариант работает в **обоих** режимах.
+
+Проверено на этом проекте:
+
+| Хост | toolkit `mode` | `devices: [nvidia.com/gpu=all]` | `deploy...reservations.devices` |
+|---|---|---|---|
+| тестовый (Docker 28.3.3, toolkit 1.19.0) | `auto` → legacy | ✅ GPU видна (`docker compose up` с `nvidia-smi -L`) | ✅ так работал прод до перехода |
+| прод (Docker 28.3.3, toolkit 1.20.3) | `cdi` | ✅ | ❌ hook error |
+
+Условия для `devices`-варианта: Docker ≥ 25 и непустой `nvidia-ctk cdi list`.
+Проверка на конкретном хосте:
+
+```bash
+nvidia-ctk cdi list | head -5
+docker run --rm --device nvidia.com/gpu=all \
+  --entrypoint nvidia-smi vllm/vllm-openai:latest | head -3
+```
+
+Если CDI-спеки нет (старый Docker/toolkit) — остаётся блок `deploy`
+(он в примере выше закомментирован) либо `runtime: nvidia`.
+
 Проверка разбора файла:
 
 ```bash
@@ -364,6 +394,31 @@ HF_HUB_OFFLINE is True, replace model_id [Qwen/Qwen3.5-9B] to model_path
 
 `vllm-embedding` стартует автоматически после того, как `vllm-generate`
 станет `healthy` (`depends_on: condition: service_healthy`).
+
+### Гонка при пересоздании генератора
+
+Если пересоздать оба сервиса разом (`docker compose up -d --force-recreate`
+или `up -d` после правки compose), `vllm-embedding` может упасть с
+
+```
+ValueError: Free memory on device cuda:0 (2.39/23.51 GiB) on startup is less
+than desired GPU memory utilization (0.11, 2.59 GiB).
+```
+
+Генератор во время прогрева/захвата CUDA-графов кратковременно занимает
+на ~0.7 ГиБ больше, чем после стабилизации. Лечится порядком:
+
+```bash
+# 1) генератор
+docker compose -f docker-compose.yml up -d --force-recreate vllm-generate
+docker inspect --format '{{.State.Health.Status}}' vllm-generate    # ждём healthy
+# 2) и только потом эмбеддинг
+docker compose -f docker-compose.yml up -d --force-recreate vllm-embedding
+```
+
+Это ровно то, что делает `docker/restart-vllm.sh` (генератор → ожидание
+healthy → эмбеддинг). Если эмбеддинг всё же упал — достаточно повторить
+`up -d vllm-embedding` после того, как генератор стал `healthy`.
 
 Отдельно: на первом старте на новом сервере в логах встречаются
 `[ERROR] min_frames is part of Qwen3VLVideoProcessorInitKwargs, but not
