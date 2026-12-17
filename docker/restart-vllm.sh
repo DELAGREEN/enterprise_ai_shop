@@ -20,6 +20,10 @@
 # Использование:
 #   ./restart-vllm.sh              # перезапустить оба
 #   ./restart-vllm.sh --wait 600   # ждать healthy до 600 с (по умолчанию 300)
+#
+# Модели живут в профиле qwen (compose-inference-qwen.yml), поэтому скрипт
+# подставляет --profile qwen. Переключение между Qwen и Inkling —
+# ./switch-inference.sh qwen|inkling.
 
 set -euo pipefail
 
@@ -34,7 +38,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 compose() {
-    docker compose -f "$COMPOSE_DIR/docker-compose.yml" "$@"
+    docker compose -f "$COMPOSE_DIR/docker-compose.yml" --profile qwen "$@"
 }
 
 wait_healthy() {

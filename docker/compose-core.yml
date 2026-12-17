@@ -1,0 +1,389 @@
+# Инфраструктура стека: БД, Langflow, приложение, nginx, вспомогательные сервисы.
+# Подключается из docker-compose.yml через include, отдельно не запускается.
+
+services:
+  langflow-db:
+    image: postgres:16
+    container_name: langflow-db
+    restart: always
+    #ports:
+    #  - "5432:5432"
+    environment:
+      - POSTGRES_USER=langflow
+      - POSTGRES_PASSWORD=langflow_password
+      - POSTGRES_DB=langflow
+      - TZ=Europe/Moscow 
+    volumes:
+      - /etc/localtime:/etc/localtime:ro
+      - /etc/timezone:/etc/timezone:ro
+      - ./langflow_db:/var/lib/postgresql/data
+      #- langflow_langflow_db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U langflow"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    networks:
+      - langflow-network
+  
+  langflow-redis:
+    image: redis:7-alpine
+    container_name: langflow-redis
+    restart: always
+    #ports:
+    #  - "6379:6379"
+    volumes:
+      - ./langflow_redis_data:/data
+    healthcheck:                              
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks:
+      - langflow-network
+
+  langflow:
+    #image: langflowai/langflow:latest
+    image: langflow-custom:latest
+    container_name: langflow
+    restart: always
+    ports:
+      - "7860:7860"            
+    environment:
+      - DO_NOT_TRACK=true
+      - LANGFLOW_AUTHZ_AUDIT_ENABLED=true
+      # Таймзона
+      - TZ=Europe/Moscow
+      # Подключение к PostgreSQL
+      - LANGFLOW_DATABASE_URL=postgresql://langflow:langflow_password@langflow-db:5432/langflow
+      # Настройки суперпользователя (логин по умолчанию: langflow)
+      # - LANGFLOW_SUPERUSER
+      - LANGFLOW_SUPERUSER_PASSWORD=admin_password   # смени на свой
+      #Белый список защиты от SSR атак
+      - LANGFLOW_SSRF_ALLOWED_HOSTS=host.docker.internal,0.0.0.0/0
+      #A2A
+      - LANGFLOW_A2A_ENABLED=true
+      - LANGFLOW_CORS_ALLOW_ORIGINS=*   # разрешить все источники (небезопасно для продакшена)
+      # ЭТИ ДВЕ СТРОКИ СНИМАЮТ БЛОКИРОВКУ БЕЗОПАСНОСТИ ДЛЯ ТЕСТА
+      #- LANGFLOW_COMPONENTS_ALLOW_CUSTOM=true
+      #- LANGFLOW_COMPONENTS_VALIDATE_CUSTOM=false
+      #- LANGFLOW_SECRET_KEY=0d3a7fae637d1b852f91dfba363fa394b1bdb08910c1f22a6ff129a9e3010ea9
+      #- LANGFLOW_NEW_USER_IS_ACTIVE=False
+      #- LANGFLOW_ENABLE_SIGNUP=False
+      #- LANGFLOW_ENABLE_SUPERUSER_CLI=False
+      - LANGFLOW_ALLOW_CUSTOM_COMPONENTS=true
+      - LANGFLOW_AUTHZ_ENABLED=true
+      # При значении true пользователи, не являющиеся суперпользователями, по-прежнему могут просматривать 
+      # и использовать пользовательские компоненты в потоках, но они не могут создавать новые пользовательские 
+      # компоненты или редактировать код пользовательского компонента.При значении true пользователи, не являющиеся 
+      # суперпользователями, по-прежнему могут просматривать и использовать пользовательские компоненты в потоках, 
+      # но они не могут создавать новые пользовательские компоненты или редактировать код пользовательского компонента:
+      - LANGFLOW_CUSTOM_COMPONENT_ADMIN_ONLY=true # Не удалять
+      # Позволяет запускать кастомные компаненты 
+      - LANGFLOW_ALLOW_PUBLIC_CUSTOM_COMPONENTS=true
+      # Несколько воркеров работает на redis использует 0 и 1 очередь
+      #- LANGFLOW_WORKERS=3  # any value > 1
+      #- LANGFLOW_JOB_QUEUE_TYPE=redis
+      #- LANGFLOW_REDIS_QUEUE_URL=redis://your-redis-host:6379/1
+      # или конкретно ваш домен:
+      # - LANGFLOW_CORS_ALLOW_ORIGINS=http://192.0.2.169:7860,https://ваш-домен.ru
+      # Настройки, которые заставят внутреннего агента видеть твой vLLM по умолчанию:
+      #- OPENAI_API_KEY=           # Прописываем любой ключ-заглушку глобально
+      #- OPENAI_API_BASE=http://host.docker.internal:8081/v1 # Ссылка на контейнер vLLM
+      # Если встроенный агент по умолчанию ищет конкретное имя модели, можно жестко задать его:
+      #- OPENAI_MODEL_NAME=Qwen/Qwen3.5-9B
+      - LANGFLOW_UPLOAD_FOLDER=/app/uploads
+      - VLLM_API_KEY=dummy
+      #DOMAIN AUTHENTICATE
+      - LANGFLOW_AUTO_LOGIN=true
+      #- LANGFLOW_EXTERNAL_AUTH_ENABLED=true
+      #- LANGFLOW_EXTERNAL_AUTH_PROVIDER=keycloak
+      #- LANGFLOW_EXTERNAL_AUTH_PROVIDER_NAME=Keycloak
+      #- LANGFLOW_EXTERNAL_AUTH_TOKEN_HEADER=Authorization
+      # Keycloak realm endpoints (http is allowed for localhost in development)
+      #- LANGFLOW_EXTERNAL_AUTH_TRUSTED_JWT_DECODE=true
+      #- LANGFLOW_EXTERNAL_AUTH_JWKS_URL=http://127.0.0.1:8080/realms/langflow/protocol/openid-connect/certs
+      #- LANGFLOW_EXTERNAL_AUTH_ISSUER=http://localhost:8080/realms/langflow
+      #- LANGFLOW_EXTERNAL_AUTH_AUDIENCE=langflow-app
+      #XmDAsoUB8XX6ymOScb444WM1ev3yU37X
+      #http://localhost:8080/realms/langflow/protocol/openid-connect/auth?client_id=langflow-app&redirect_uri=http://localhost:7860&response_type=code&scope=openid
+      #-----Enable the Redis job queue-----
+      - LANGFLOW_WORKERS=3  # any value > 1
+      - LANGFLOW_JOB_QUEUE_TYPE=redis
+      - LANGFLOW_REDIS_QUEUE_URL=redis://langflow-redis:6379/1
+      # 3600, а не 600: документ на 673 страницы разбирается ~11 минут
+      # (замерено ~1 с/страницу), и в 10 минут он не укладывается.
+      - LANGFLOW_WORKER_TIMEOUT=3600
+      # ВАЖНО: это отдельный лимит, не связанный с WORKER_TIMEOUT.
+      # «Workflow run ... exceeded 300s execution ceiling» приходит именно
+      # отсюда (lfx/services/settings/groups/runtime.py, дефолт 300 с).
+      # Без него Langflow убивает фоновый запуск через 5 минут, парсер
+      # не успевает дойти до ингеста, и в Qdrant ничего не попадает.
+      - LANGFLOW_WORKFLOW_EXECUTION_TIMEOUT=3600
+      # Кэш моделей fastembed (Qdrant/bm25) — подкладывается локально,
+      # чтобы система поднималась без интернета
+      - FASTEMBED_CACHE_PATH=/app/fastembed_cache
+      
+    
+    volumes:
+      - /etc/localtime:/etc/localtime:ro
+      - /etc/timezone:/etc/timezone:ro
+      - ./langflow/langflow_data:/app/data/
+      - ./langflow/langflow_uploads:/app/uploads
+      - ./langflow/chroma_db:/app/chroma_db 
+      - ./langflow/faiss_db:/app/faiss_db
+      - ./langflow/fastembed_cache:/app/fastembed_cache
+    depends_on:
+      langflow-db:
+        condition: service_healthy
+      #pgvector:
+      #  condition: service_healthy
+      redis:
+        condition: service_healthy
+      langflow-redis:
+        condition: service_healthy
+      #qdrant:
+      #  condition: service_healthy
+      #chroma:
+      #  condition: service_healthy
+      # Модели приходят из профилей (qwen / inkling / embedding-ru).
+      # required: false — чтобы `docker compose up -d` без профиля не падал
+      # на «undefined service», когда модель не выбрана.
+      vllm-embedding:
+        condition: service_healthy
+        required: false
+      vllm-generate:
+        condition: service_healthy
+        required: false
+  
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:7860/health"]   # или /api/v1/health
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    networks:
+      - langflow-network
+    extra_hosts: 
+    # host-gateway нужен, чтобы из контейнера был доступен хост по имени
+    # host.docker.internal. На этом имени держится приёмник прогресса
+    # (PROGRESS_BASE_URL в .env приложения): без этой строки имя не
+    # резолвится, и компоненты Langflow не смогут отправить прогресс.
+    # Проверка: docker exec langflow getent hosts host.docker.internal
+    # http://host.docker.internal:11434                             
+    - "host.docker.internal:host-gateway"       # ← магическая строка
+  
+  redis:
+    image: redis:7-alpine
+    container_name: redis
+    restart: always
+    #ports:
+    #  - "6379:6379"
+    volumes:
+      - /etc/localtime:/etc/localtime:ro
+      - /etc/timezone:/etc/timezone:ro
+      - ./redis_data:/data
+    healthcheck:                              
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks:
+      - langflow-network
+
+  qdrant:
+    image: qdrant/qdrant:latest
+    container_name: qdrant
+    restart: always
+    #ports:
+    #  - "6333:6333"                          # API-порт (можно будет обращаться из Langflow по http://qdrant:6333)
+    environment:
+      - TZ=Europe/Moscow                      # Таймзона
+    volumes:
+      - /etc/localtime:/etc/localtime:ro
+      - /etc/timezone:/etc/timezone:ro
+      - ./qdrant_storage:/qdrant/storage      # постоянное хранилище на хосте
+#    healthcheck:
+#      test: ["CMD-SHELL", "ps aux | grep -q '[q]drant' || exit 1"]
+#      interval: 10s
+#      timeout: 5s
+#      retries: 5
+#      start_period: 30s
+    networks:
+      - langflow-network                      # используем вашу сеть
+
+  pgvector:
+    image: pgvector/pgvector:pg16
+    container_name: pgvector
+    restart: always
+    environment:
+      - TZ=Europe/Moscow  # Таймзона  
+      - POSTGRES_USER=langflow
+      - POSTGRES_PASSWORD=langflow_password
+      - POSTGRES_DB=langflow_vectors
+    #ports:
+    #  - "5433:5432"                          # пробрасываем на хост, чтобы можно было подключаться извне (опционально)
+    volumes:
+      - /etc/localtime:/etc/localtime:ro
+      - /etc/timezone:/etc/timezone:ro
+      - ./pgvector_data:/var/lib/postgresql/data
+    networks:
+      - langflow-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U langflow -d langflow_vectors"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+  
+  chroma:
+    image: chromadb/chroma:latest
+    container_name: chroma
+    restart: always
+    #ports:
+    #  - "8000:8000"                            # API порт (для доступа с хоста)
+    environment:
+      - TZ=Europe/Moscow                        # Таймзона
+      - IS_PERSISTENT=TRUE                      # сохранять данные на диск
+      - PERSIST_DIRECTORY=/chroma/chroma-data
+      - ANONYMIZED_TELEMETRY=False              # отключить телеметрию
+      - CHROMA_SERVER_AUTH_CREDENTIALS_FILE=
+      - CHROMA_SERVER_AUTH_PROVIDER=
+    volumes:
+      - /etc/localtime:/etc/localtime:ro
+      - /etc/timezone:/etc/timezone:ro
+      - ./chroma_data:/chroma/chroma-data        # папка для данных на хосте
+#    healthcheck:
+#      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/v1/heartbeat').read()"]
+#      interval: 10s
+#      timeout: 5s
+#      retries: 5
+#      start_period: 30s
+    networks:
+      - langflow-network
+
+  ai_shop_db:
+    image: postgres:16
+    container_name: ai_shop_db
+    restart: unless-stopped
+    ports:
+      - "5432:5432"
+    environment:
+      POSTGRES_USER: ai_shop
+      POSTGRES_PASSWORD: ai_shop_password
+      POSTGRES_DB: ai_shop
+      TZ: Europe/Moscow
+    volumes:
+      - /etc/localtime:/etc/localtime:ro
+      - /etc/timezone:/etc/timezone:ro
+      - ./ai_shop_db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ai_shop"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    networks:
+      - ai_shop
+
+  enterprise-ai-shop:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    image: enterprise-ai-shop
+    #user: "root:root"
+    container_name: enterprise-ai-shop
+    restart: unless-stopped
+    mem_limit: 2g
+    env_file:
+      - .env 
+    environment:
+      - DATABASE_URL=postgresql+asyncpg://ai_shop:ai_shop_password@ai_shop_db/ai_shop
+      - LDAP_SERVER=ldap:389
+    volumes:
+      - /etc/localtime:/etc/localtime:ro
+      - /etc/timezone:/etc/timezone:ro
+    depends_on:
+      ai_shop_db:
+        condition: service_healthy
+      langflow:
+        condition: service_started
+    healthcheck:
+      # Порт 5001, а не 8000: uvicorn внутри контейнера слушает 5001
+      # (см. CMD в Dockerfile). С 8000 healthcheck всегда падал, и контейнер
+      # висел в статусе unhealthy, хотя приложение работало.
+      test: ["CMD-SHELL", 'python3 -c "import urllib.request, sys; r = urllib.request.urlopen(\"http://127.0.0.1:5001/health\", timeout=5); sys.exit(0 if r.status == 200 else 1)"']
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    networks:
+      - ai_shop
+      - langflow-network
+
+  nginx:
+    build:
+      context: ./nginx
+      dockerfile: Dockerfile
+    image: astra/ubi17-nginx1283-kerberos:1.28
+    container_name: nginx-proxy
+    ports:
+      - "80:80"
+      #- "443:443"
+    volumes:
+      - ./nginx/nginx.subdomain.simple.conf:/etc/nginx/conf.d/default.conf:ro
+      #- ./nginx/krb5.conf:/etc/krb5.conf:ro
+      #- ./nginx/krb5.keytab:/etc/krb5.keytab:ro
+      #- ./nginx/certs:/etc/nginx/certs:ro
+      #- ./static:/var/www/static:ro
+      - /etc/localtime:/etc/localtime:ro
+      - /etc/timezone:/etc/timezone:ro
+    depends_on:
+      - enterprise-ai-shop
+      - langflow
+    networks:
+      - ai_shop
+      - langflow-network
+ 
+#  ldap:
+#    image: osixia/openldap:1.5.0
+#    container_name: ldap
+#    restart: unless-stopped
+#    environment: 
+#      - LDAP_ORGANISATION=MyOrg
+#      - LDAP_DOMAIN=example.com
+#      - LDAP_ADMIN_PASSWORD=adminpass
+#      - LDAP_CONFIG_PASSWORD=adminpass
+#    volumes:
+#      - /etc/localtime:/etc/localtime:ro
+#      - /etc/timezone:/etc/timezone:ro
+#      #- ./ldap_db/init.ldif:/container/service/slapd/assets/config/bootstrap/ldif/init.ldif
+#    command: --loglevel debug
+#    networks:
+#      - ai_shop
+
+  debug-tools:
+      image: nicolaka/netshoot:latest
+      container_name: debug-tools
+      command: sleep infinity 
+      environment:
+        - TZ=Europe/Moscow                            # Таймзона
+      volumes:  
+        - /etc/localtime:/etc/localtime:ro
+        - /etc/timezone:/etc/timezone:ro
+      networks:
+        - ai_shop   
+        - langflow-network   
+      restart: no
+
+networks:
+  langflow-network:
+    driver: bridge
+  ai_shop: 
+    driver: bridge
+
+#volumes:
+#  langflow_db:
+#  langflow_data:
+#  redis_data:
+#  langflow_redis_data:

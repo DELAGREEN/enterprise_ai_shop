@@ -326,18 +326,24 @@ GPU на 24 ГБ не вмещает обе модели: Qwen3.5-9B с акти
 **Запустить Inkling (Qwen выключить):**
 
 ```bash
-docker stop vllm-generate vllm-embedding
 cd /home/user/rep/enterprise_ai_shop/docker
-docker compose -f compose-inkling.yml up -d
-docker compose -f compose-inkling.yml logs -f
+./switch-inference.sh inkling      # остановит vllm-*, поднимет inkling
+docker logs -f inkling
 ```
 
 **Вернуть прод (Qwen):**
 
 ```bash
 cd /home/user/rep/enterprise_ai_shop/docker
-docker compose -f compose-inkling.yml down
-docker compose -p docker -f docker-compose.yml up -d vllm-generate vllm-embedding
+./switch-inference.sh qwen         # остановит inkling, поднимет генератор → эмбеддинг
+```
+
+Скрипт сам соблюдает порядок «генератор → healthy → эмбеддинг» (см.
+`restart-vllm.sh`). Вручную то же самое:
+
+```bash
+docker compose stop inkling
+docker compose --profile qwen up -d
 ```
 
 Восстанавливать Qwen **только** через `docker compose up -d`, не через `docker run` —
@@ -353,7 +359,7 @@ docker compose -p docker -f docker-compose.yml up -d vllm-generate vllm-embeddin
 
 ```bash
 # статус
-docker compose -f compose-inkling.yml ps
+docker compose --profile inkling ps
 docker logs --tail 50 inkling
 
 # проверка здоровья
@@ -366,7 +372,10 @@ curl -s localhost:8090/v1/models
 curl -s localhost:8090/props | python3 -m json.tool
 
 # перезапуск после правки compose
-docker compose -f compose-inkling.yml up -d
+docker compose --profile inkling up -d
+
+# погасить модель, не трогая инфраструктуру
+./switch-inference.sh off
 
 # что уже скачано в кэш моделей (режим -hf)
 docker exec inkling /app/llama-server -cl
@@ -397,7 +406,7 @@ ls -la /opt/.cache/llama.cpp/models--unsloth--Inkling-2-Mini-GGUF/snapshots/*/
 | Пакетная обработка | `-np 8 -c 65536` |
 | Не хватает VRAM | добавить `-ncmoe 24` (эксперты в 62 ГБ RAM) |
 
-После правки: `docker compose -f compose-inkling.yml up -d` — контейнер пересоздастся.
+После правки: `docker compose --profile inkling up -d` — контейнер пересоздастся.
 
 ---
 
@@ -584,7 +593,7 @@ image: ghcr.io/ggml-org/llama.cpp:server-cuda-nightly
 падать и стартовать бесконечно. Остановить:
 
 ```bash
-docker compose -f compose-inkling.yml down
+docker compose --profile inkling stop inkling
 docker logs inkling | tail -30
 ```
 

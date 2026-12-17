@@ -1,11 +1,13 @@
-# Inkling 2 Mini (llama.cpp) — отдельный стек, с прод-проектом не пересекается.
-# Своё имя проекта (name: inkling) => свои контейнеры и сети, чужие down не задевает.
+# Inkling 2 Mini (llama.cpp) — модуль инференса, профиль compose: inkling.
+# Подключается из docker-compose.yml через include (общий проект и общая сеть).
 #
-# Перед стартом освободить GPU:  docker stop vllm-generate vllm-embedding
+# Запуск (освобождает GPU от Qwen и поднимает inkling):
+#   ./switch-inference.sh inkling
 #
-#   docker compose -f compose-inkling.yml up -d
-#   docker compose -f compose-inkling.yml logs -f
-#   docker compose -f compose-inkling.yml down
+# Вручную:
+#   docker compose --profile inkling up -d
+#   docker compose --profile inkling logs -f
+#   docker compose --profile inkling stop inkling
 #
 # Эндпоинт: http://127.0.0.1:8090/v1  (OpenAI-совместимый), веб-чат: http://127.0.0.1:8090
 #
@@ -33,12 +35,15 @@
 # взять ghcr.io/ggml-org/llama.cpp:server-cuda-nightly.
 # Если OOM — добавить в command: -ncmoe 24  (эксперты первых 24 слоёв в RAM).
 
-name: inkling
+# Имя проекта задаёт точка входа (docker/docker-compose.yml), поэтому
+# `name:` здесь нет: иначе Inkling жил бы в отдельном compose-проекте
+# и не видел общую сеть/контейнеры.
 
 services:
   inkling:
     image: ghcr.io/ggml-org/llama.cpp:server-cuda
     container_name: inkling
+    profiles: ["inkling"]
     restart: unless-stopped
 
     # только локально: наружу не публикуем
@@ -64,7 +69,7 @@ services:
     # та же сеть, что у langflow: обращение по имени контейнера
     # http://inkling:8080/v1  (внутри сети), снаружи — 127.0.0.1:8090
     networks:
-      - langflow-net
+      - langflow-network
 
     # CDI-устройство (Docker 25+): единый вариант для обоих серверов —
     # работает и при mode = "cdi", и при legacy. Проверено: 4090 видна
@@ -100,8 +105,3 @@ services:
       -ctv q8_0
       --host 0.0.0.0
       --port 8080
-
-networks:
-  langflow-net:
-    external: true
-    name: docker_langflow-network

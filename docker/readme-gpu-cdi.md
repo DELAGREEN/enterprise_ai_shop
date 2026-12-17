@@ -420,6 +420,23 @@ docker compose -f docker-compose.yml up -d --force-recreate vllm-embedding
 healthy → эмбеддинг). Если эмбеддинг всё же упал — достаточно повторить
 `up -d vllm-embedding` после того, как генератор стал `healthy`.
 
+### Профили моделей (с 17.12.2026)
+
+Модели вынесены в отдельные файлы и включаются профилями:
+
+| Профиль | Сервисы | Файл |
+|---|---|---|
+| `qwen` | `vllm-generate`, `vllm-embedding` | `compose-inference-qwen.yml` |
+| `inkling` | `inkling` (llama.cpp) | `compose-inkling.yml` |
+| `embedding-ru` | `embedding-ru` (USER-bge-m3) | `compose-embedding-ru.yml` |
+
+```bash
+./switch-inference.sh qwen|inkling|embedding-ru|off   # с правильным порядком старта
+docker compose --profile qwen up -d                   # вручную
+docker compose config --services                      # без профиля — только инфраструктура
+docker compose ps                                     # видит и запущенные контейнеры моделей
+```
+
 Отдельно: на первом старте на новом сервере в логах встречаются
 `[ERROR] min_frames is part of Qwen3VLVideoProcessorInitKwargs, but not
 documented` — это безобидные предупреждения `transformers`, не причина

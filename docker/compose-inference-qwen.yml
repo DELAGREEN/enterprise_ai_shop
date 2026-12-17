@@ -1,0 +1,136 @@
+# Инференс Qwen (vLLM: генератор + эмбеддинг). Профиль: qwen.
+# Подключается из docker-compose.yml через include.
+
+services:
+  vllm-generate:
+  #FROM RTX 4090(24g)    
+    image: vllm/vllm-openai:latest
+    container_name: vllm-generate
+    profiles: ["qwen"]
+    #ports:
+    #  - "8081:8081"
+    restart: always
+    # GPU: CDI-устройство. Работает и в CDI-режиме toolkit, и в legacy —
+    # это единый вариант для обоих серверов (проверено на Docker 28.3.3).
+    # Требует Docker 25+ и сгенерированной CDI-спеки (nvidia-ctk cdi list).
+    # Если на хосте нет CDI (старый Docker/toolkit), вместо этого блока:
+    #   deploy:
+    #     resources:
+    #       reservations:
+    #         devices:
+    #           - driver: nvidia
+    #             count: all
+    #             capabilities: [gpu]
+    devices:
+      - nvidia.com/gpu=all
+    environment:
+      - TZ=Europe/Moscow                    # Таймзона
+      - NODE_NAME=generate
+      - TRANSFORMERS_OFFLINE=1              # Если 0 качает модель из интернета
+      - HF_HUB_DISABLE_XET=1
+    volumes:
+      - /etc/localtime:/etc/localtime:ro
+      - /etc/timezone:/etc/timezone:ro
+      - /opt/.cache/huggingface:/root/.cache/huggingface
+    command: 
+            - "--model"
+            - "Qwen/Qwen3.5-9B"
+            #- "Qwen/Qwen2.5-7B-Instruct"
+            #- "--cpu-offload-gb"           # На Desktop не использовать
+            #- "20"                         # Увеличивает оперативную память выделяемую для модели(предположительно хорошо работает только на серверах) 
+            - "--host"
+            - "0.0.0.0"
+            - "--port"
+            - "8081"
+            - "--dtype"
+            #- "bfloat16"
+            #- "bfloat8" 
+            - "auto"                   
+            #- "--enforce-eager"             # СПАСИТЕЛЬНЫЙ ФЛАГ: отключает компилятор графов
+            - "--gpu-memory-utilization"
+            # 0.87 — это нижняя граница, а не запас. Замер: веса + активации
+            # занимают 19.88 ГиБ из 23.51, а на контекст 12288 нужно ещё
+            # 0.44 ГиБ KV-кэша. При 0.85 остаётся 0.1 ГиБ, и vLLM падает с
+            # «0.44 GiB KV cache is needed, which is larger than the available
+            # KV cache memory (0.1 GiB)».
+            - "0.87"
+            - "--max-model-len"
+            - "12288"                       # Длина контекста
+            - "--max-num-seqs"
+            - "16"                         # Количество одномоментных запросов
+            # Qwen3.5 по умолчанию пишет «Thinking Process:» в content, и при
+            # малом max_tokens ответ не возвращается вовсе — весь бюджет уходит
+            # в рассуждение. В логах чата это выглядело как «много мусора» и
+            # «не находит ответ»: модель так и не доходила до ответа.
+            # Отключаем reasoning на уровне сервера, чтобы это не зависело от
+            # того, передал ли клиент chat_template_kwargs.
+            - "--default-chat-template-kwargs"
+            - '{"enable_thinking": false}'
+            - "--enable-auto-tool-choice"
+            - "--tool-call-parser" 
+            #- "llm_planning"
+            - "hermes"                      # Внешний вид ответа от модели, по факту работает только hermes(microsoft) 
+    networks:
+        - langflow-network
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8081/health"]   # или /health
+      interval: 30s                         # проверка каждые 30 секунд
+      timeout: 10s                          # таймаут на каждый запрос
+      retries: 10                           # 10 неудачных проверок подряд считаются failure
+      start_period: 180s                    # 3 минуты на загрузку модели (увеличьте, если нужно) 
+
+  vllm-embedding:
+  #FROM RTX 4090(24g)
+    image: vllm/vllm-openai:latest
+    container_name: vllm-embedding
+    profiles: ["qwen"]
+    depends_on:
+      vllm-generate:
+        condition: service_healthy
+    volumes:
+      - /etc/localtime:/etc/localtime:ro
+      - /etc/timezone:/etc/timezone:ro
+      - /opt/.cache/huggingface:/root/.cache/huggingface
+    #ports:
+    #  - "8080:8080"
+    restart: always
+    # GPU: то же CDI-устройство, что и у vllm-generate (см. комментарий выше).
+    devices:
+      - nvidia.com/gpu=all
+    environment:
+      - TZ=Europe/Moscow 
+      - TRANSFORMERS_OFFLINE=1               #Если 0 лезет в интернет качать модели по пути в volumes
+    #entrypoint: ["python3", "-m", "vllm.entrypoints.openai.api_server", "--model", "Qwen/Qwen3-Embedding-0.6B", "--host", "0.0.0.0", "--port", "8080"]
+    entrypoint: ["python3", "-m", "vllm.entrypoints.openai.api_server"]
+    command:
+            - "--model"
+            - "Qwen/Qwen3-Embedding-0.6B"
+            - "--host"
+            - "0.0.0.0"
+            - "--port"
+            - "8080"
+            #- "--task"
+            #- "embed"
+            - "--dtype"
+            #- "bfloat16"
+            - "auto"
+            - "--max-model-len"
+            - "4096"                # эмбеддингу нужен длинный контекст: parent-чанки
+                                    # до 3000 символов, при 1024 токенах модель
+                                    # отвечала 400 BadRequest (замер: parent
+                                    # 2985 символов = 1061 токен из 4096)
+            - "--gpu-memory-utilization"
+            - "0.11"                # 11% от 24.5 ГБ ≈ 2.7 ГБ: веса 0.6B ≈ 1.2 ГБ,
+                                    # остальное уходит в KV-кэш под 4096 токенов
+            #- "--enforce-eager"     # экономит память за счёт отключения оптимизаций
+            - "--max-num-seqs"
+            - "16"                  # уменьшаем параллелизм
+    healthcheck:                           
+      test: ["CMD", "curl", "-f", "http://localhost:8080/v1/models"]
+      interval: 30s
+      timeout: 10s
+      retries: 10
+      start_period: 180s
+    networks:
+      - langflow-network
+
