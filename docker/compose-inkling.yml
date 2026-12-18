@@ -78,9 +78,9 @@ services:
       - LLAMA_ARG_OFFLINE=true
 
     # DNS не переопределяем: берутся хостовые (как у vllm-generate).
-    # Раньше тут был блок dns: 203.0.113.181 / 203.0.113.34 / 8.8.8.8 — это адреса
-    # другой площадки; на новом сервере с ними контейнер не резолвил
-    # huggingface.co и падал на -hf с "Could not establish connection".
+    # Раньше тут был жёсткий блок dns с адресами другой площадки — на новом
+    # сервере контейнер с ними не резолвил huggingface.co и падал на -hf
+    # с "Could not establish connection".
     extra_hosts:
       - "host.docker.internal:host-gateway"
 
