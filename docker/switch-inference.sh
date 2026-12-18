@@ -17,8 +17,7 @@
 set -euo pipefail
 
 COMPOSE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-WAIT_SECONDS="${WAIT_SECONDS:-900}"
-ALL_MODELS=(qwen inkling embedding-ru)
+WAIT_SECONDS="${WAIT_SECONDS:-1800}"
 
 compose() {
     docker compose -f "$COMPOSE_DIR/docker-compose.yml" \
@@ -53,26 +52,31 @@ wait_healthy() {
         return 0
     fi
     echo "  $name: ждём healthy (до ${WAIT_SECONDS}s; первый старт может качать веса)"
-    local deadline=$(( SECONDS + WAIT_SECONDS )) next_note=30
+    local deadline=$(( SECONDS + WAIT_SECONDS )) next_note=30 warned_unhealthy=0
     while (( SECONDS < deadline )); do
-        local status
-        status="$(docker inspect --format='{{.State.Health.Status}}' "$name" 2>/dev/null || echo missing)"
+        local status state
+        status="$(docker inspect --format='{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$name" 2>/dev/null || echo missing)"
+        state="$(docker inspect --format='{{.State.Status}}' "$name" 2>/dev/null || echo missing)"
         case "$status" in
             healthy) echo "  $name: healthy"; return 0 ;;
-            unhealthy)
-                echo "  $name: unhealthy — см. docker logs $name" >&2
-                docker logs --tail 20 "$name" >&2 || true
-                return 1
-                ;;
-            exited)
-                echo "  $name: exited — см. docker logs $name" >&2
+            missing|none) echo "  $name: контейнер не найден — запустите его через compose" >&2; return 1 ;;
+        esac
+        case "$state" in
+            exited|dead|restarting)
+                echo "  $name: $state — см. docker logs $name" >&2
                 docker logs --tail 20 "$name" >&2 || true
                 return 1
                 ;;
         esac
+        # unhealthy при загрузке модели — нормально (health отдаёт 503),
+        # поэтому не выходим, а ждём дальше до таймаута
+        if [[ "$status" == "unhealthy" ]] && (( ! warned_unhealthy )); then
+            echo "  $name: сейчас unhealthy — если это первая загрузка, это ожидаемо"
+            warned_unhealthy=1
+        fi
         if (( SECONDS >= next_note )); then
             echo "  $name: $status…"
-            next_note=$(( SECONDS + 30 ))
+            next_note=$(( SECONDS + 60 ))
         fi
         sleep 5
     done
@@ -135,6 +139,7 @@ if ((${#to_stop[@]})); then
 fi
 
 # ─── запуск запрошенного ──────────────────────────────────────────────
+# У Qwen строгий порядок: генератор должен прогреться до старта эмбеддинга.
 if (( want_qwen )); then
     echo "1/2 поднимаю vllm-generate"
     compose up -d vllm-generate >/dev/null
@@ -144,16 +149,23 @@ if (( want_qwen )); then
     wait_healthy vllm-embedding
 fi
 
+# Inkling и embedding-ru друг другу не мешают: поднимаем оба сразу,
+# ожидание — параллельно по списку.
+started=()
 if (( want_inkling )); then
     echo "поднимаю inkling"
     compose up -d inkling >/dev/null
-    wait_healthy inkling
+    started+=(inkling)
 fi
 
 if (( want_embedding_ru )); then
     echo "поднимаю embedding-ru"
     compose up -d embedding-ru >/dev/null
-    wait_healthy embedding-ru
+    started+=(embedding-ru)
 fi
 
-echo "готово: $(docker ps --filter 'name=vllm-|name=inkling$|name=embedding-ru' --format '{{.Names}}' | sort | tr '\n' ' ')"
+for svc in "${started[@]}"; do
+    wait_healthy "$svc"
+done
+
+echo "готово: $(docker ps --format '{{.Names}}' | grep -E '^(vllm-|inkling$|embedding-ru$)' | sort | tr '\n' ' ')"

@@ -47,15 +47,16 @@ services:
     restart: unless-stopped
 
     # Свой healthcheck вместо унаследованного из образа: у llama.cpp health
-    # отдаёт 503, пока модель грузится, а первый старт тянет ~17 ГБ с HF.
-    # Без start_period контейнер всё это время висит в статусе unhealthy,
-    # и switch-inference.sh не может отличить загрузку от падения.
+    # отдаёт 503, пока модель грузится, а первый старт тянет ~17 ГБ с HF
+    # (на медленном канале — больше часа). Без start_period контейнер всё это
+    # время висит в статусе unhealthy, и switch-inference.sh не может
+    # отличить загрузку от падения.
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
       interval: 30s
       timeout: 10s
-      retries: 10
-      start_period: 900s
+      retries: 20
+      start_period: 1800s
 
     # только локально: наружу не публикуем
     ports:

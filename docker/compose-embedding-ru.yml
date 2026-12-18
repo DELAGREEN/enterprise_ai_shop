@@ -48,6 +48,16 @@ services:
     networks:
       - langflow-network
 
+    # Проверка готовности: /v1/models отвечает, когда сервер поднялся и
+    # загрузил веса (см. vllm-embedding). Нужна, чтобы switch-inference.sh
+    # не считал контейнер готовым сразу после старта.
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/v1/models"]
+      interval: 30s
+      timeout: 10s
+      retries: 10
+      start_period: 180s
+
     # CDI-устройство: единый вариант для CDI и legacy (см. readme-gpu-cdi.md).
     devices:
       - nvidia.com/gpu=all

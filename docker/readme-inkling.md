@@ -343,12 +343,14 @@ cd /home/user/rep/enterprise_ai_shop/docker
 ```
 
 Скрипт сам соблюдает порядок «генератор → healthy → эмбеддинг» (см.
-`restart-vllm.sh`) и **ждёт готовности**: для `inkling` — до 900 с
-(переопределяется `WAIT_SECONDS=1800 ./switch-inference.sh inkling`),
-потому что на первом старте llama.cpp качает ~17 ГБ весов. Признак
+`restart-vllm.sh`) и **ждёт готовности**: по умолчанию до 1800 с
+(переопределяется `WAIT_SECONDS=3600 ./switch-inference.sh inkling`),
+потому что на первом старте llama.cpp качает ~17 ГБ весов (по замерам —
+около 1 ГБ за 4–5 минут, то есть 60–75 минут на канале 30–40 Мбит/с).
+Быстрее — скачать веса заранее: `./fetch-inkling-weights.sh`. Признак
 загрузки — `curl localhost:8090/health` отдаёт 503 `Loading model`,
-контейнер при этом в статусе `starting`/`unhealthy`. В compose задан
-`start_period: 900s`, чтобы Docker не считал долгую загрузку падением.
+контейнер при этом в статусе `starting`. В compose задан
+`start_period: 1800s`, чтобы Docker не считал долгую загрузку падением.
 Недопустимые комбинации (`qwen inkling`, `qwen embedding-ru`, `off qwen`)
 скрипт отвергает с кодом 2, неизвестный аргумент — тоже.
 
