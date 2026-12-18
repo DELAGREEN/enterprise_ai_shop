@@ -1,0 +1,20 @@
+# Прод-оверлей для nginx: TLS на 443, субдомены main.local / langflow.main.local /
+# qdrant.main.local (см. nginx/nginx.prod.conf). Порты 9100/9200 не используются.
+#
+# Запуск на проде:
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d
+#
+# Стенд запускается как раньше, БЕЗ этого файла:
+#   docker compose up -d
+#
+# Сертификаты: docker/nginx/ssl/main-chain.cert.pem и main.key.pem
+# (должны покрывать все три имени — wildcard *.main.local или SAN).
+services:
+  nginx:
+    ports:
+      - "443:443"                # 80:80 уже проброшен в compose-core.yml
+    volumes:
+      # Тот же target, что в compose-core.yml, поэтому стендовый конфиг
+      # заменяется прод-конфигом (volume-merge Compose идёт по target).
+      - ./nginx/nginx.prod.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./nginx/ssl:/etc/nginx/ssl:ro

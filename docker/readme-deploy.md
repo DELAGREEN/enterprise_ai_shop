@@ -168,6 +168,98 @@ ls -ldn redis_data pgvector_data qdrant_storage chroma_data ai_shop_db \
 
 ---
 
+## nginx: стенд и прод (TLS + субдомены)
+
+| Файл | Где | Что делает |
+|---|---|---|
+| `nginx/nginx.subdomain.simple.conf` | стенд | http :80, `localhost` / `langflow.localhost` / `qdrant.localhost` |
+| `nginx/nginx.prod.conf` | прод | :443 TLS + субдомены `main.local`, `langflow.main.local`, `qdrant.main.local`; :80 → 301 на https |
+| `docker-compose.prod.yml` | прод | оверлей: проброс `443:443`, монтирование `nginx.prod.conf` и `nginx/ssl` |
+
+Стенд запускается как раньше: `docker compose up -d` (оверлей **не** подключать).
+Прод:
+
+```bash
+cd /opt/enterprise_ai_shop/docker
+docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d nginx
+```
+
+Порты 9100/9200 и старый хост больше не используются.
+
+### Сертификаты
+
+`docker-compose.prod.yml` монтирует `./nginx/ssl` → `/etc/nginx/ssl`.
+Конфиг ждёт:
+
+```
+docker/nginx/ssl/main-chain.cert.pem   # полная цепочка (leaf + intermediate)
+docker/nginx/ssl/main.key.pem          # ключ
+```
+
+Сертификат должен покрывать **все три имени** — wildcard `*.main.local`
+либо SAN-список. Проверка:
+
+```bash
+openssl x509 -in nginx/ssl/main-chain.cert.pem -noout -ext subjectAltName
+openssl x509 -in nginx/ssl/main-chain.cert.pem -noout -subject
+```
+
+Если в SAN только одно имя — браузер будет ругаться на несовпадение имени
+(сайт при этом откроется, но с предупреждением). Файлы называются иначе —
+поправьте `ssl_certificate` / `ssl_certificate_key` в `nginx/nginx.prod.conf`.
+
+### DNS
+
+`main.local`, `langflow.main.local`, `qdrant.main.local` должны указывать на IP
+сервера (для теста достаточно строк в `/etc/hosts` на машине пользователя).
+
+### Почему в `nginx.prod.conf` нет `sendfile` / `ssl_protocols` на верхнем уровне
+
+Файл подключается внутрь `http {}` (`include /etc/nginx/conf.d/*.conf`).
+`sendfile`, `tcp_nopush`, `types_hash_max_size`, `server_tokens`,
+`ssl_protocols` и `ssl_prefer_server_ciphers` уже заданы в основном
+`/etc/nginx/nginx.conf` образа `astra/ubi17-nginx1283-kerberos:1.28`.
+Повтор в `conf.d/default.conf` роняет nginx:
+
+```
+[emerg] 1#1: "sendfile" directive is duplicate in /etc/nginx/conf.d/default.conf:43
+```
+
+Поэтому TLS-протоколы и шифры перечислены внутри каждого `server {}`
+(на уровне server повтор разрешён), а `http2 on;` и `ssl_certificate`
+(их в основном nginx.conf нет) — на уровне `http`.
+
+### Проверка
+
+```bash
+docker exec nginx-proxy nginx -t
+curl -sI http://main.local/ | head -1                      # 301 → https://main.local/
+curl -skI https://main.local/ | head -1                    # 302 → /auth/login
+curl -skI https://langflow.main.local/ | head -1           # 200
+curl -skI https://qdrant.main.local/healthz | head -1      # 200
+curl -sk https://langflow.main.local/__fake/fonts -o /dev/null -w '%{http_code} %{content_type}\n'
+# ожидается: 200 text/css
+```
+
+Заглушки шрифтов подставляются через `subs_filter` как `$scheme://$host/__fake/...`,
+то есть на проде это `https://langflow.main.local/__fake/fonts` —
+без mixed-content и без ухода на другой порт.
+
+### Откат
+
+```bash
+# вернуть стендовый конфиг (http :80) без пересборки:
+docker compose -f docker-compose.yml up -d nginx --force-recreate
+```
+
+### Приложение
+
+В `docker/.env` на проде проверьте `PUBLIC_BASE_URL=https://main.local` —
+от него зависят ссылки «Открыть полную версию» и embed-виджет
+(`config.PUBLIC_BASE_URL`, `routers/embed.py`).
+
+---
+
 ## См. также
 
 - [readme-gpu-cdi.md](readme-gpu-cdi.md) — GPU в Docker: nvidia-container-toolkit,

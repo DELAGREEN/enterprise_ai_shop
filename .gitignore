@@ -13,3 +13,6 @@ vendor/flexible-graphrag/
 
 # Кэш моделей fastembed (Qdrant/bm25) — переносится локально, не в git
 docker/langflow/fastembed_cache/
+
+# Сертификаты и ключи nginx для прод-конфига (см. docker/readme-deploy.md)
+docker/nginx/ssl/
