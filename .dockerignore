@@ -30,7 +30,6 @@ docker/langflow_db
 .env
 *.log
 tests/
-AI_REQ/
 roadmap.md
 README.md
 docker/langflow/
