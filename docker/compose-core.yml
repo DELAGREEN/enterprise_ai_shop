@@ -48,8 +48,9 @@ services:
     image: langflow-custom:latest
     container_name: langflow
     restart: always
-    ports:
-      - "7860:7860"            
+    # Порты не публикуем: langflow сидит в internal-сети, Docker published-порты
+    # для таких сетей всё равно отбрасывает. Доступ с хоста к 127.0.0.1:7860 —
+    # через relay hostbridge (ниже), снаружи — через nginx.
     environment:
       - DO_NOT_TRACK=true
       - LANGFLOW_AUTHZ_AUDIT_ENABLED=true
@@ -60,8 +61,11 @@ services:
       # Настройки суперпользователя (логин по умолчанию: langflow)
       # - LANGFLOW_SUPERUSER
       - LANGFLOW_SUPERUSER_PASSWORD=admin_password   # смени на свой
-      #Белый список защиты от SSR атак
-      - LANGFLOW_SSRF_ALLOWED_HOSTS=host.docker.internal,0.0.0.0/0
+      # Белый список защиты от SSRF: только внутренние имена стека.
+      # Было host.docker.internal,0.0.0.0/0 — разрешало обращаться к любому
+      # адресу; при изоляции (internal-сети) внешние и так недоступны, это
+      # дополнительный слой на уровне приложения.
+      - LANGFLOW_SSRF_ALLOWED_HOSTS=vllm-generate,vllm-embedding,embedding-ru,inkling,qdrant,pgvector,chroma,langflow-db,langflow-redis,redis,enterprise-ai-shop,host.docker.internal
       #A2A
       - LANGFLOW_A2A_ENABLED=true
       - LANGFLOW_CORS_ALLOW_ORIGINS=*   # разрешить все источники (небезопасно для продакшена)
@@ -201,6 +205,7 @@ services:
     #  - "6333:6333"                          # API-порт (можно будет обращаться из Langflow по http://qdrant:6333)
     environment:
       - TZ=Europe/Moscow                      # Таймзона
+      - QDRANT__TELEMETRY_DISABLED=true       # Qdrant по умолчанию шлёт анонимную телеметрию
     volumes:
       - /etc/localtime:/etc/localtime:ro
       - /etc/timezone:/etc/timezone:ro
@@ -267,8 +272,9 @@ services:
     image: postgres:16
     container_name: ai_shop_db
     restart: unless-stopped
-    ports:
-      - "5432:5432"
+    # Порты не публикуем (internal-сеть). psql с хоста — через relay hostbridge:
+    #   psql -h 127.0.0.1 -p 5432 -U ai_shop -d ai_shop
+    # или docker exec -it ai_shop_db psql -U ai_shop -d ai_shop
     environment:
       POSTGRES_USER: ai_shop
       POSTGRES_PASSWORD: ai_shop_password
@@ -344,6 +350,10 @@ services:
     networks:
       - ai_shop
       - langflow-network
+      # edge — единственная сеть без internal: нужна, чтобы Docker мог
+      # опубликовать порты 80/443 (на internal-сети публикация портов не работает).
+      # Через неё nginx получает default gateway; к ней подключён ТОЛЬКО nginx.
+      - edge
  
 #  ldap:
 #    image: osixia/openldap:1.5.0
@@ -362,6 +372,35 @@ services:
 #    networks:
 #      - ai_shop
 
+  # ── Доступ с хоста к сервисам internal-сетей ───────────────────────────
+  # Docker не публикует порты контейнеров, у которых нет ни одной сети без
+  # internal (проверено на этой машине: у internal-сети published-порты пустые).
+  # Чтобы привычные localhost-порты продолжали работать, стоит relay на socat:
+  #   хост 127.0.0.1:7860 -> langflow:7860  (UI/API для отладки с хоста)
+  #   127.0.0.1:5432 -> ai_shop_db:5432   (psql/pgAdmin с хоста)
+  # Слушает только loopback хоста; в сеть порты не выставлены. Сам relay
+  # подключён к edge лишь для публикации портов (без него Docker их отбросит).
+  hostbridge:
+    image: alpine/socat:latest
+    container_name: hostbridge
+    restart: unless-stopped
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        socat TCP-LISTEN:7860,fork,reuseaddr TCP:langflow:7860 &
+        socat TCP-LISTEN:5432,fork,reuseaddr TCP:ai_shop_db:5432 &
+        wait
+    ports:
+      - "127.0.0.1:7860:7860"
+      - "127.0.0.1:5432:5432"
+    depends_on:
+      - langflow
+      - ai_shop_db
+    networks:
+      - edge
+      - langflow-network
+      - ai_shop
+
   debug-tools:
       image: nicolaka/netshoot:latest
       container_name: debug-tools
@@ -376,10 +415,24 @@ services:
         - langflow-network   
       restart: no
 
+# Обе внутренние сети — internal: у контейнеров нет default gateway и NAT,
+# выхода в интернет нет ни у Langflow, ни у LLM-контейнеров, ни у БД.
+# Между собой и по именам контейнеров всё работает как раньше.
+#
+# edge — единственная сеть БЕЗ internal, и подключён к ней только nginx:
+# без неё Docker не публикует порты (80/443) для контейнера на internal-сети
+# (проверено: на этой версии Docker published-порты у internal-сети пустые).
+# Сам nginx — просто прокси, наружу он ничего не запрашивает.
+#
+# Подробности и проверка — docker/readme-network-isolation.md.
 networks:
   langflow-network:
     driver: bridge
-  ai_shop: 
+    internal: true
+  ai_shop:
+    driver: bridge
+    internal: true
+  edge:
     driver: bridge
 
 #volumes:

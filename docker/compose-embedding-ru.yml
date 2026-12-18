@@ -41,6 +41,9 @@ services:
       - TZ=Europe/Moscow
       - HF_HUB_DISABLE_XET=1
       - TRANSFORMERS_OFFLINE=1
+      - HF_HUB_OFFLINE=1                     # только локальный кэш HF, без сети
+      - VLLM_NO_USAGE_STATS=1                # без анонимной статистики vLLM
+      - DO_NOT_TRACK=1                       # общий флаг «не звонить домой»
 
     extra_hosts:
       - "host.docker.internal:host-gateway"

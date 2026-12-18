@@ -265,3 +265,5 @@ docker compose -f docker-compose.yml up -d nginx --force-recreate
 - [readme-gpu-cdi.md](readme-gpu-cdi.md) — GPU в Docker: nvidia-container-toolkit,
   CDI и типичные грабли
 - [readme-inkling.md](readme-inkling.md) — Inkling 2 Mini (llama.cpp)
+- [readme-network-isolation.md](readme-network-isolation.md) — изоляция стека от
+  интернета (internal-сети, офлайн-флаги LLM, relay hostbridge)

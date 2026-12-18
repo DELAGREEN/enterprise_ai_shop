@@ -27,7 +27,10 @@ services:
       - TZ=Europe/Moscow                    # Таймзона
       - NODE_NAME=generate
       - TRANSFORMERS_OFFLINE=1              # Если 0 качает модель из интернета
+      - HF_HUB_OFFLINE=1                    # только локальный кэш HF, без сети
       - HF_HUB_DISABLE_XET=1
+      - VLLM_NO_USAGE_STATS=1               # без анонимной статистики vLLM
+      - DO_NOT_TRACK=1                      # общий флаг «не звонить домой»
     volumes:
       - /etc/localtime:/etc/localtime:ro
       - /etc/timezone:/etc/timezone:ro
@@ -100,6 +103,9 @@ services:
     environment:
       - TZ=Europe/Moscow 
       - TRANSFORMERS_OFFLINE=1               #Если 0 лезет в интернет качать модели по пути в volumes
+      - HF_HUB_OFFLINE=1                     # только локальный кэш HF, без сети
+      - VLLM_NO_USAGE_STATS=1                # без анонимной статистики vLLM
+      - DO_NOT_TRACK=1                       # общий флаг «не звонить домой»
     #entrypoint: ["python3", "-m", "vllm.entrypoints.openai.api_server", "--model", "Qwen/Qwen3-Embedding-0.6B", "--host", "0.0.0.0", "--port", "8080"]
     entrypoint: ["python3", "-m", "vllm.entrypoints.openai.api_server"]
     command:

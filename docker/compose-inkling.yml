@@ -70,6 +70,12 @@ services:
       - TZ=Europe/Moscow
       - LLAMA_CACHE=/root/.cache/llama.cpp
       - HF_HUB_DISABLE_XET=1                 # как у vLLM: без xet-загрузки
+      # Офлайн-режим llama.cpp: только кэш, сеть не используется вообще
+      # (LLAMA_ARG_OFFLINE то же самое, что флаг --offline).
+      # На чистом сервере весов в кэше ещё нет — сначала префетч, см.
+      # readme-network-isolation.md (скопировать /opt/.cache/llama.cpp,
+      # ./fetch-inkling-weights.sh или разовый онлайн-прогон).
+      - LLAMA_ARG_OFFLINE=true
 
     # DNS не переопределяем: берутся хостовые (как у vllm-generate).
     # Раньше тут был блок dns: 203.0.113.181 / 203.0.113.34 / 8.8.8.8 — это адреса
